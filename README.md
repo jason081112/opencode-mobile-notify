@@ -8,7 +8,8 @@
 
 - 通过 SSE 监听 OpenCode 服务的 `/api/event` 事件流
 - 当某轮回答真正结束（`session.step.ended` 且 `finish == "stop"`，并确认会话不再运行）时，发送本地通知
-- 点通知进入内置 WebView，自动带上 HTTP Basic 认证，直接打开该会话的网页端对话界面
+- 通知正文显示**回答内容摘要**（取该会话最后一条 AI 消息，最多 160 字，可下拉展开）
+- 点通知进入内置 WebView，自动带上 HTTP Basic 认证，直接打开该会话的网页端对话界面（App 在后台时也能直接拉起）
 - 支持只监听某个指定会话（留空则监听所有会话）
 
 ## 工作方式
@@ -19,6 +20,7 @@ OpenCode (Termux, http://127.0.0.1:49374)
         ▼
 App 前台的 ListenService
         │  session.step.ended (finish=stop) + 会话已空闲
+        │  GET /api/session/<id>/message → 回答摘要
         ▼
 系统通知 ──点击──▶ WebActivity (WebView) ──▶ /session/<id>
 ```
@@ -45,14 +47,20 @@ App 前台的 ListenService
 ## 自行构建（不要求在本地）
 
 ```
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 ## 限制
 
 - Android 13+ 需授予通知权限；App 会申请。
 - 保持监听需要 App 的前台服务常驻，可能被系统电池优化杀掉；可在系统设置里允许后台运行。
+- 通知横幅依赖「回答完成通知」通道的优先级（HIGH）。若系统记住了旧通道配置，请到系统设置 → 应用 → OpenCode Notify → 通知 手动确认横幅与声音已开启。
 - 明文 HTTP 已在 manifest 中允许（本地/局域网部署）。
+
+## 更新记录
+
+- **v0.2.0**：修复 App 在后台时点击通知无法打开网页端的问题（PendingIntent 补 `FLAG_ACTIVITY_CLEAR_TASK`）；通知正文改为回答内容摘要。
+- **v0.1.0**：首个版本。
 
 ## 许可证
 
