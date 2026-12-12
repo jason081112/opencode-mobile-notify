@@ -153,7 +153,12 @@ class ListenService : Service() {
             if (now - last < 3_000) return@Thread
             lastNotifiedAt[sessionId] = now
             busySessions.remove(sessionId)
-            notifyAnswerDone(sessionId)
+            val excerpt = try {
+                OpenCodeApi.fetchLastAnswer(p.baseUrl, p.password, sessionId)
+            } catch (_: Exception) {
+                null
+            }
+            notifyAnswerDone(sessionId, excerpt)
         }.apply { isDaemon = true; start() }
     }
 
@@ -166,7 +171,12 @@ class ListenService : Service() {
                 NotificationChannel(CHANNEL_LISTEN, "监听状态", NotificationManager.IMPORTANCE_LOW)
             )
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ANSWERS, "回答完成通知", NotificationManager.IMPORTANCE_HIGH)
+                NotificationChannel(CHANNEL_ANSWERS, "回答完成通知", NotificationManager.IMPORTANCE_HIGH).apply {
+                    setShowBadge(true)
+                    enableVibration(true)
+                    // Deliberately no setSound(null)/setVibration? keep defaults so the user
+                    // hears the system notification tone even when the app is backgrounded.
+                }
             )
         }
     }
@@ -191,10 +201,15 @@ class ListenService : Service() {
             .build()
     }
 
-    private fun notifyAnswerDone(sessionId: String) {
+    private fun notifyAnswerDone(sessionId: String, excerpt: String?) {
         val webIntent = Intent(this, WebActivity::class.java).apply {
             putExtra(WebActivity.EXTRA_SESSION_ID, sessionId)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            // CLEAR_TASK is what makes the system allow launching this activity from a
+            // notification tap while the app sits in the background on Android 10+
+            // (otherwise the launch is silently blocked until the app is resumed).
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TASK
         }
         val openWeb = PendingIntent.getActivity(
             this, sessionId.hashCode(), webIntent,
@@ -206,11 +221,19 @@ class ListenService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val body = excerpt ?: getString(R.string.notif_answer_body)
         val notif = builder
             .setContentTitle(getString(R.string.notif_answer_title))
-            .setContentText("点击查看会话 $sessionId")
+            .setContentText(body)
+            // BigTextStyle lets a long answer excerpt expand when the shade is pulled down.
+            .setStyle(Notification.BigTextStyle().bigText(body))
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setAutoCancel(true)
+            // HIGH priority + defaults keep the banner/sound working when backgrounded.
+            .setPriority(Notification.PRIORITY_HIGH)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setContentIntent(openWeb)
             .build()
         val nm = getSystemService(NotificationManager::class.java)

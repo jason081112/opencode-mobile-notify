@@ -38,6 +38,16 @@ class WebActivity : AppCompatActivity() {
         }
         CookieManager.getInstance().setAcceptCookie(true)
 
+        binding.webView.webViewClient = object : WebViewClient() {
+            override fun onReceivedHttpAuthRequest(
+                view: WebView,
+                handler: HttpAuthHandler,
+                host: String,
+                realm: String,
+            ) {
+                handler.proceed("opencode", prefs.password)
+            }
+        }
         binding.webView.webChromeClient = WebChromeClient()
         binding.webView.webViewClient = object : WebViewClient() {
             override fun onReceivedHttpAuthRequest(

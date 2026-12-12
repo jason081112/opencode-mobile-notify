@@ -16,6 +16,7 @@
     <string name="channel_answers">回答完成通知</string>
     <string name="notif_listening">正在监听 OpenCode 回答</string>
     <string name="notif_answer_title">OpenCode 回答完成</string>
+    <string name="notif_answer_body">点击查看会话</string>
     <string name="btn_copy">复制</string>
     <color name="ic_launcher_background">#1E88E5</color>
 </resources>

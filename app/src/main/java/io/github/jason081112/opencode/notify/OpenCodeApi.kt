@@ -74,17 +74,40 @@ object OpenCodeApi {
      * Fetches the list of sessions as raw JSON, returning pairs of (id, title) parsed loosely.
      */
     fun fetchSessions(baseUrl: String, password: String): List<Pair<String, String>> {
-        val url = URL("${Prefs.normalizeUrl(baseUrl)}/api/session")
+        val body = fetchJson(baseUrl, password, "/api/session") ?: return emptyList()
+        return SessionListParser.parse(body)
+    }
+
+    /**
+     * Latest assistant answer text of one session, trimmed for a notification body.
+     * Returns null when there is nothing usable (calls fail silently).
+     */
+    fun fetchLastAnswer(
+        baseUrl: String,
+        password: String,
+        sessionId: String,
+        maxChars: Int = 160,
+    ): String? {
+        val body = fetchJson(baseUrl, password, "/api/session/$sessionId/message") ?: return null
+        val text = SessionListParser.parseLastAssistantText(body) ?: return null
+        val flat = text.replace(Regex("\\s+"), " ").trim()
+        if (flat.isEmpty()) return null
+        return if (flat.length <= maxChars) flat else flat.take(maxChars).trimEnd() + "…"
+    }
+
+    private fun fetchJson(baseUrl: String, password: String, path: String): String? {
+        val url = URL("${Prefs.normalizeUrl(baseUrl)}$path")
         val conn = url.openConnection() as HttpURLConnection
         conn.requestMethod = "GET"
         conn.setRequestProperty("Accept", "application/json")
         conn.setRequestProperty("Authorization", basicAuthHeader(password))
         conn.connectTimeout = 10_000
         conn.readTimeout = 15_000
-        try {
-            if (conn.responseCode !in 200..299) return emptyList()
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            return SessionListParser.parse(body)
+        return try {
+            if (conn.responseCode !in 200..299) null
+            else conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (e: Exception) {
+            null
         } finally {
             conn.disconnect()
         }

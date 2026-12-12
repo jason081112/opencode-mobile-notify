@@ -56,4 +56,42 @@ object SessionListParser {
         }
         return ids
     }
+
+    /**
+     * Parses /api/session/{id}/message and returns the text of the newest assistant
+     * message, optionally keeping only its last [maxBlocks] text parts. Messages saved
+     * as `{"data":[...]}` and as a bare array are both accepted.
+     */
+    fun parseLastAssistantText(body: String, maxBlocks: Int = 2): String? {
+        val arr = try {
+            val root = JSONObject(body)
+            when (val d = root.opt("data")) {
+                is JSONArray -> d
+                is JSONObject -> d.optJSONArray("items")
+                else -> null
+            }
+        } catch (_: Exception) {
+            try {
+                JSONArray(body)
+            } catch (_: Exception) {
+                null
+            }
+        } ?: return null
+
+        for (i in arr.length() - 1 downTo 0) {
+            val msg = arr.optJSONObject(i) ?: continue
+            if (msg.optString("type") != "assistant") continue
+            val content = msg.optJSONArray("content") ?: continue
+            val texts = mutableListOf<String>()
+            for (j in 0 until content.length()) {
+                val part = content.optJSONObject(j) ?: continue
+                if (part.optString("type") != "text") continue
+                val t = part.optString("text").trim()
+                if (t.isNotEmpty()) texts.add(t)
+            }
+            if (texts.isEmpty()) return null
+            return texts.takeLast(maxBlocks).joinToString(" ")
+        }
+        return null
+    }
 }
