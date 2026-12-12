@@ -1,6 +1,7 @@
 package io.github.jason081112.opencode.notify
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
@@ -52,9 +53,9 @@ class WebActivity : AppCompatActivity() {
         loadTarget(sessionId)
     }
 
-    override fun onNewIntent(intent: android.content.Intent?) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent?.getStringExtra(EXTRA_SESSION_ID)?.let { loadTarget(it) }
+        intent.getStringExtra(EXTRA_SESSION_ID)?.let { loadTarget(it) }
     }
 
     private fun loadTarget(sessionId: String?) {
