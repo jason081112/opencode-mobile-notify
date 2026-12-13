@@ -23,7 +23,10 @@ object OpenCodeApi {
     /** URL of the web conversation view for a session (or the root when null/blank). */
     fun sessionUrl(baseUrl: String, sessionId: String?): String {
         val base = Prefs.normalizeUrl(baseUrl)
-        return if (sessionId.isNullOrBlank()) "$base/" else "$base/session/${Uri.encode(sessionId)}"
+        if (sessionId.isNullOrBlank()) return "$base/"
+        // The v2 web UI routes conversations as /server/<serverKey>/session/<id>, where
+        // serverKey is the base36 FNV-1a hash of the server URL (see its encode module).
+        return "$base/server/${ServerKey.of(base)}/session/${Uri.encode(sessionId)}"
     }
 
     /**
