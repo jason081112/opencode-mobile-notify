@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import org.json.JSONObject
@@ -253,14 +254,17 @@ class ListenService : Service() {
     private fun applyBubble(builder: Notification.Builder, p: Prefs, sessionId: String) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !p.bubble) return
         val shortcutLabel = sessionTitle(sessionId, p).take(40)
+        // A bubble needs a dynamic shortcut plus an icon; both identify the conversation.
         val shortcutId = ConversationShortcuts.ensure(this, sessionId, shortcutLabel)
-        // A bubble requires a dynamic shortcut that points at this exact PendingIntent.
+        val icon = Icon.createWithResource(this, android.R.drawable.stat_notify_chat)
         val intent = contentIntentFor(sessionId, sessionId.hashCode())
         builder.setShortcutId(shortcutId)
-        builder.bubbleMetadata = Notification.BubbleMetadata.Builder(intent, shortcutId)
-            .setDesiredHeight(620)
-            .setAutoExpandBubble(false)
-            .build()
+        builder.setBubbleMetadata(
+            Notification.BubbleMetadata.Builder(intent, icon)
+                .setDesiredHeight(620)
+                .setAutoExpandBubble(false)
+                .build()
+        )
     }
 
     private fun notifyAnswerDone(sessionId: String, title: String, answer: String?, p: Prefs) {
