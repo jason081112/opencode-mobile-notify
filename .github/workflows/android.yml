@@ -46,6 +46,8 @@ jobs:
       - name: Restore stable signing key
         env:
           KEYSTORE_B64: ${{ vars.SIGNING_KEYSTORE_B64 }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             echo "Restoring keystore from repository variable"
@@ -58,7 +60,28 @@ jobs:
           EOF
             echo "Release signing configured."
           else
-            echo "::warning::No SIGNING_KEYSTORE_B64 variable; release APK falls back to the debug key and is NOT install-compatible with previous versions."
+            echo "Creating a fresh keystore with keytool (first run only)."
+            keytool -genkeypair -keystore "$SIGNING_KEYSTORE_FILE" -storetype PKCS12 \
+              -alias opencode-notify -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass opencode-notify -keypass opencode-notify \
+              -dname "CN=OpenCode Notify, OU=Mobile, O=OpenCode, C=CN"
+            cat > signing.properties <<EOF
+          storeFile=$SIGNING_KEYSTORE_FILE
+          storePassword=opencode-notify
+          keyAlias=opencode-notify
+          keyPassword=opencode-notify
+          EOF
+            # Persist it immediately so the next run reuses this exact key.
+            B64="$(base64 < "$SIGNING_KEYSTORE_FILE" | tr -d '\n')"
+            for pair in "SIGNING_KEYSTORE_B64=$B64" \
+                        "SIGNING_STORE_PASSWORD=opencode-notify" \
+                        "SIGNING_KEY_ALIAS=opencode-notify" \
+                        "SIGNING_KEY_PASSWORD=opencode-notify"; do
+              name="${pair%%=*}"; value="${pair#*=}"
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/variables" -f name="$name" -f value="$value" >/dev/null 2>&1 \
+                || gh api -X PATCH "repos/$GITHUB_REPOSITORY/actions/variables/$name" -f name="$name" -f value="$value" >/dev/null \
+                || echo "::warning::Could not persist $name (needs a token with actions:write)"
+            done
           fi
 
       - name: Build debug APK
