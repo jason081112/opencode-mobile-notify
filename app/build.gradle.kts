@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -6,9 +8,8 @@ plugins {
 // Stable release signing: CI writes signing.properties from the shared keystore. When the
 // file is missing (local builds, forks, pull requests) the release build falls back to the
 // debug key so the build still succeeds.
-val signingProps = java.util.Properties()
-val signingFile = rootProject.file("signing.properties")
-val hasStableKey = signingFile.exists()
+val signingProps = Properties()
+val signingFile = rootProject.file("signing.properties")val hasStableKey = signingFile.exists()
 if (hasStableKey) {
     signingFile.inputStream().use { signingProps.load(it) }
 }
