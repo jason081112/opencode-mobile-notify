@@ -241,6 +241,15 @@ class ListenService : Service() {
     }
 
     private fun contentIntentFor(sessionId: String, requestCode: Int): PendingIntent {
+        return contentIntentFor(sessionId, requestCode, mutable = false)
+    }
+
+    /**
+     * @param mutable bubble PendingIntents MUST be mutable on Android 12+; the system
+     *     rejects ("Not posted. PendingIntents attached to bubbles must be mutable")
+     *     an immutable one and throws when posting. Plain notifications stay immutable.
+     */
+    private fun contentIntentFor(sessionId: String, requestCode: Int, mutable: Boolean): PendingIntent {
         val webIntent = Intent(this, WebActivity::class.java).apply {
             putExtra(WebActivity.EXTRA_SESSION_ID, sessionId)
             // CLEAR_TASK is what makes the system allow launching this activity from a
@@ -250,7 +259,11 @@ class ListenService : Service() {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TASK
         }
-        return PendingIntent.getActivity(this, requestCode, webIntent, pendingFlags())
+        var flags = pendingFlags()
+        if (mutable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            flags = (flags and PendingIntent.FLAG_IMMUTABLE.inv()) or PendingIntent.FLAG_MUTABLE
+        }
+        return PendingIntent.getActivity(this, requestCode, webIntent, flags)
     }
 
     /** Adds bubble support (Android 11+) so the answer shows as a chat head instead of a banner. */
@@ -263,7 +276,7 @@ class ListenService : Service() {
             // A bubble needs a dynamic shortcut plus an icon; both identify the conversation.
             val shortcutId = ConversationShortcuts.ensure(this, sessionId, shortcutLabel)
             val icon = Icon.createWithResource(this, android.R.drawable.stat_notify_chat)
-            val intent = contentIntentFor(sessionId, sessionId.hashCode())
+            val intent = contentIntentFor(sessionId, sessionId.hashCode(), mutable = true)
             builder.setShortcutId(shortcutId)
             builder.setBubbleMetadata(
                 Notification.BubbleMetadata.Builder(intent, icon)

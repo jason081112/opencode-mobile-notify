@@ -50,6 +50,14 @@ class WebActivity : AppCompatActivity() {
         CookieManager.getInstance().setAcceptThirdPartyCookies(binding.webView, true)
 
         binding.webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                // The OpenCode web UI calls URL.canParse() (Chrome 126+). Old WebView
+                // kernels on Android lack it and the whole page crashes on load, so
+                // shim it before any bundle script runs.
+                view.evaluateJavascript(POLYFILL_JS, null)
+            }
+
             override fun onReceivedHttpAuthRequest(
                 view: WebView,
                 handler: HttpAuthHandler,
@@ -91,6 +99,20 @@ class WebActivity : AppCompatActivity() {
         }
 
         loadTarget(sessionId)
+    }
+
+    private companion object {
+        /**
+         * URL.canParse polyfill: falls back to constructing a URL and catching, matching
+         * the spec closely enough for the web UI's server-key normalisation checks.
+         */
+        const val POLYFILL_JS = """
+            if (typeof URL.canParse !== 'function') {
+                URL.canParse = function (v, base) {
+                    try { return !!new URL(v, base); } catch (e) { return false; }
+                };
+            }
+        """.trimIndent()
     }
 
     /** Re-attach the WebView after a configuration change so the chat is not reloaded. */
