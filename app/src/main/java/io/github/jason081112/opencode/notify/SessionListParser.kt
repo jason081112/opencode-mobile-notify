@@ -59,11 +59,41 @@ object SessionListParser {
 
     /**
      * Parses /api/session/{id}/message and returns the text of the newest assistant
-     * message, optionally keeping only its last [maxBlocks] text parts. Messages saved
-     * as `{"data":[...]}` and as a bare array are both accepted.
+     * message that has visible text. Tool-only messages are skipped, and tool output
+     * blocks (state.content) are never included, so the result is the final reply text
+     * that the web UI shows after the collapsed tool section.
      */
-    fun parseLastAssistantText(body: String, maxBlocks: Int = 2): String? {
-        val arr = try {
+    fun parseLastAssistantText(body: String): String? {
+        val arr = messagesOf(body) ?: return null
+        for (i in arr.length() - 1 downTo 0) {
+            val msg = arr.optJSONObject(i) ?: continue
+            if (msg.optString("type") != "assistant") continue
+            val content = msg.optJSONArray("content") ?: continue
+            val texts = mutableListOf<String>()
+            for (j in 0 until content.length()) {
+                val part = content.optJSONObject(j) ?: continue
+                if (part.optString("type") != "text") continue
+                val t = part.optString("text").trim()
+                if (t.isNotEmpty()) texts.add(t)
+            }
+            if (texts.isNotEmpty()) return texts.joinToString("\n\n")
+        }
+        return null
+    }
+
+    /** Parses the title out of /api/session/{id} (`{"data":{"title":...}}`). */
+    fun parseTitle(body: String): String? {
+        return try {
+            val root = JSONObject(body)
+            val data = root.optJSONObject("data") ?: root
+            data.optString("title").ifBlank { null } ?: data.optString("name").ifBlank { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun messagesOf(body: String): JSONArray? {
+        return try {
             val root = JSONObject(body)
             when (val d = root.opt("data")) {
                 is JSONArray -> d
@@ -76,22 +106,6 @@ object SessionListParser {
             } catch (_: Exception) {
                 null
             }
-        } ?: return null
-
-        for (i in arr.length() - 1 downTo 0) {
-            val msg = arr.optJSONObject(i) ?: continue
-            if (msg.optString("type") != "assistant") continue
-            val content = msg.optJSONArray("content") ?: continue
-            val texts = mutableListOf<String>()
-            for (j in 0 until content.length()) {
-                val part = content.optJSONObject(j) ?: continue
-                if (part.optString("type") != "text") continue
-                val t = part.optString("text").trim()
-                if (t.isNotEmpty()) texts.add(t)
-            }
-            if (texts.isEmpty()) return null
-            return texts.takeLast(maxBlocks).joinToString(" ")
         }
-        return null
     }
 }

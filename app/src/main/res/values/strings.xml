@@ -18,5 +18,11 @@
     <string name="notif_answer_title">OpenCode 回答完成</string>
     <string name="notif_answer_body">点击查看会话</string>
     <string name="btn_copy">复制</string>
+    <string name="permission_section">提醒与后台</string>
+    <string name="opt_bubble">回答以气泡（Bubble）提醒</string>
+    <string name="opt_interruptions">把提醒升为横幅/气泡（应用通知设置）</string>
+    <string name="opt_battery">关闭电池优化（保持后台监听）</string>
+    <string name="opt_channel">打开通知类别设置</string>
+    <string name="permission_hint">如果通知只出现在下拉栏、不弹横幅，请在上面两项里把「回答完成通知」的横幅、锁屏、气泡全部打开，并允许「打扰」。</string>
     <color name="ic_launcher_background">#1E88E5</color>
 </resources>

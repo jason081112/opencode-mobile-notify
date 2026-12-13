@@ -3,6 +3,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Stable release signing: CI writes signing.properties from the shared keystore. When the
+// file is missing (local builds, forks, pull requests) the release build falls back to the
+// debug key so the build still succeeds.
+val signingProps = java.util.Properties()
+val signingFile = rootProject.file("signing.properties")
+val hasStableKey = signingFile.exists()
+if (hasStableKey) {
+    signingFile.inputStream().use { signingProps.load(it) }
+}
+
 android {
     namespace = "io.github.jason081112.opencode.notify"
     compileSdk = 34
@@ -11,14 +21,29 @@ android {
         applicationId = "io.github.jason081112.opencode.notify"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 4
+        versionName = "0.3.0"
+    }
+
+    signingConfigs {
+        if (hasStableKey) {
+            create("stable") {
+                storeFile = rootProject.file(signingProps.getProperty("storeFile"))
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasStableKey) {
+                signingConfigs.getByName("stable")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

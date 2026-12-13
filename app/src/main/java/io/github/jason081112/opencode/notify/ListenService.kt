@@ -14,12 +14,15 @@ import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground service that keeps an SSE connection to OpenCode's /api/event stream
- * and posts a local notification whenever a turn of an answer finishes.
+ * Foreground service that keeps an SSE connection to OpenCode's /api/event stream and
+ * posts a local notification whenever a turn of an answer (or a shell command) finishes.
  *
  * "Turn finished" is detected when a session.step.ended event has finish == "stop"
  * (i.e. the model stopped generating, not just handed off to tools) and the session
  * is no longer reported running. This is resilient to multi-step tool use.
+ *
+ * Shell commands are reported from shell.exited events, which the server emits for
+ * every background/foreground command started by the agent.
  */
 class ListenService : Service() {
 
@@ -129,6 +132,12 @@ class ListenService : Service() {
             }
 
             "session.idle" -> markMaybeIdle(sessionId, "", p)
+
+            "shell.exited", "shell.completed" -> {
+                val code = data.optInt("exitCode", data.optInt("code", Int.MIN_VALUE))
+                val command = data.optString("command").trim()
+                notifyShellDone(sessionId, command, code, p)
+            }
         }
     }
 
@@ -153,13 +162,29 @@ class ListenService : Service() {
             if (now - last < 3_000) return@Thread
             lastNotifiedAt[sessionId] = now
             busySessions.remove(sessionId)
-            val excerpt = try {
-                OpenCodeApi.fetchLastAnswer(p.baseUrl, p.password, sessionId)
+            val answer = try {
+                OpenCodeApi.fetchFinalAnswer(p.baseUrl, p.password, sessionId)
             } catch (_: Exception) {
                 null
             }
-            notifyAnswerDone(sessionId, excerpt)
+            val title = sessionTitle(sessionId, p)
+            notifyAnswerDone(sessionId, title, answer, p)
         }.apply { isDaemon = true; start() }
+    }
+
+    /** Cached conversation titles; the title rarely changes within a listening session. */
+    private val titleCache = mutableMapOf<String, String>()
+
+    private fun sessionTitle(sessionId: String, p: Prefs): String {
+        titleCache[sessionId]?.let { return it }
+        val fetched = try {
+            OpenCodeApi.fetchSessionTitle(p.baseUrl, p.password, sessionId)
+        } catch (_: Exception) {
+            null
+        }
+        val title = fetched?.takeIf { it.isNotBlank() } ?: sessionId
+        titleCache[sessionId] = title
+        return title
     }
 
     // ---- Notifications ----
@@ -174,25 +199,35 @@ class ListenService : Service() {
                 NotificationChannel(CHANNEL_ANSWERS, "回答完成通知", NotificationManager.IMPORTANCE_HIGH).apply {
                     setShowBadge(true)
                     enableVibration(true)
-                    // Deliberately no setSound(null)/setVibration? keep defaults so the user
-                    // hears the system notification tone even when the app is backgrounded.
+                    // Bubbles need the channel to allow them and the app to be on Android 11+.
+                    setAllowBubbles(true)
+                    // Deliberately no setSound(null): keep the system notification tone so the
+                    // user still hears the alert when the app is backgrounded.
+                }
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_SHELL, "Shell 完成通知", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    setShowBadge(true)
                 }
             )
         }
     }
 
-    private fun buildForegroundNotification(): Notification {
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_LISTEN)
+    private fun baseBuilder(channelId: String): Notification.Builder {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, channelId)
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+    }
+
+    private fun buildForegroundNotification(): Notification {
         val openMain = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             pendingFlags()
         )
-        return builder
+        return baseBuilder(CHANNEL_LISTEN)
             .setContentTitle(getString(R.string.notif_listening))
             .setContentText(Prefs(this).baseUrl)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
@@ -201,7 +236,7 @@ class ListenService : Service() {
             .build()
     }
 
-    private fun notifyAnswerDone(sessionId: String, excerpt: String?) {
+    private fun contentIntentFor(sessionId: String, requestCode: Int): PendingIntent {
         val webIntent = Intent(this, WebActivity::class.java).apply {
             putExtra(WebActivity.EXTRA_SESSION_ID, sessionId)
             // CLEAR_TASK is what makes the system allow launching this activity from a
@@ -211,49 +246,68 @@ class ListenService : Service() {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TASK
         }
-        val openWeb = PendingIntent.getActivity(
-            this, sessionId.hashCode(), webIntent,
-            pendingFlags()
-        )
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ANSWERS)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        val body = excerpt ?: getString(R.string.notif_answer_body)
-        val notif = builder
-            .setContentTitle(getString(R.string.notif_answer_title))
-            .setContentText(body)
-            // BigTextStyle lets a long answer excerpt expand when the shade is pulled down.
+        return PendingIntent.getActivity(this, requestCode, webIntent, pendingFlags())
+    }
+
+    /** Adds bubble support (Android 11+) so the answer shows as a chat head instead of a banner. */
+    private fun applyBubble(builder: Notification.Builder, p: Prefs, sessionId: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !p.bubble) return
+        val shortcutLabel = sessionTitle(sessionId, p).take(40)
+        val shortcutId = ConversationShortcuts.ensure(this, sessionId, shortcutLabel)
+        // A bubble requires a dynamic shortcut that points at this exact PendingIntent.
+        val intent = contentIntentFor(sessionId, sessionId.hashCode())
+        builder.setShortcutId(shortcutId)
+        builder.bubbleMetadata = Notification.BubbleMetadata.Builder(intent, shortcutId)
+            .setDesiredHeight(620)
+            .setAutoExpandBubble(false)
+            .build()
+    }
+
+    private fun notifyAnswerDone(sessionId: String, title: String, answer: String?, p: Prefs) {
+        val body = answer ?: getString(R.string.notif_answer_body)
+        val preview = body.lineSequence().firstOrNull()?.trim().orEmpty().ifEmpty { body }
+        val builder = baseBuilder(CHANNEL_ANSWERS)
+            .setContentTitle(title)
+            .setContentText(preview)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setAutoCancel(true)
-            // HIGH priority + defaults keep the banner/sound working when backgrounded.
             .setPriority(Notification.PRIORITY_HIGH)
             .setDefaults(Notification.DEFAULT_ALL)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
-            .setContentIntent(openWeb)
-            .build()
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(sessionId.hashCode(), notif)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setContentIntent(contentIntentFor(sessionId, sessionId.hashCode()))
+        applyBubble(builder, p, sessionId)
+        getSystemService(NotificationManager::class.java)
+            .notify(sessionId.hashCode(), builder.build())
+    }
+
+    private fun notifyShellDone(sessionId: String, command: String, exitCode: Int, p: Prefs) {
+        val title = "Shell已完成|" + sessionTitle(sessionId, p)
+        val status = if (exitCode == Int.MIN_VALUE) "" else " (exit $exitCode)"
+        val body = command.ifBlank { "命令已结束" } + status
+        val builder = baseBuilder(CHANNEL_SHELL)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setAutoCancel(true)
+            .setPriority(Notification.PRIORITY_DEFAULT)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setContentIntent(contentIntentFor(sessionId, ("sh_" + command).hashCode()))
+        getSystemService(NotificationManager::class.java)
+            .notify(("shell:" + command + sessionId).hashCode(), builder.build())
     }
 
     private fun notifyStatus(text: String) {
-        val nm = getSystemService(NotificationManager::class.java)
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ANSWERS)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        nm.notify(STATUS_ID, builder
+        val builder = baseBuilder(CHANNEL_ANSWERS)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_notify_error)
             .setAutoCancel(true)
-            .build())
+        getSystemService(NotificationManager::class.java).notify(STATUS_ID, builder.build())
     }
 
     private fun pendingFlags(): Int {
@@ -267,6 +321,7 @@ class ListenService : Service() {
     companion object {
         private const val CHANNEL_LISTEN = "listen"
         private const val CHANNEL_ANSWERS = "answers"
+        private const val CHANNEL_SHELL = "shell"
         private const val FOREGROUND_ID = 1
         private const val STATUS_ID = 2
 

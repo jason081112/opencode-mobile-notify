@@ -1,15 +1,18 @@
 # OpenCode Mobile Notify
 
-一个最小的安卓应用：当 [OpenCode](https://opencode.ai) 的 AI 回答结束时，在手机上弹出通知；点通知直接打开 OpenCode 的网页端对话界面。
+一个最小的安卓应用：当 [OpenCode](https://opencode.ai) 的 AI 回答结束或 Shell 命令结束时，在手机上弹出通知；点通知直接打开 OpenCode 的网页端对话界面。
 
 **在 GitHub Actions 里构建安装包**，本地只写代码、不编译。
 
 ## 功能
 
 - 通过 SSE 监听 OpenCode 服务的 `/api/event` 事件流
-- 当某轮回答真正结束（`session.step.ended` 且 `finish == "stop"`，并确认会话不再运行）时，发送本地通知
-- 通知正文显示**回答内容摘要**（取该会话最后一条 AI 消息，最多 160 字，可下拉展开）
+- 回答结束时（`session.step.ended` 且 `finish == "stop"`，并确认会话不再运行）发通知
+  - 通知**标题 = 对话标题**
+  - 通知**正文 = 最终回答全文**（跳过思考过程与被折叠的工具调用，长文可下拉展开）
+- **Shell 命令结束时**也发通知，标题为 `Shell已完成|对话标题`，正文含命令与退出码
 - 点通知进入内置 WebView，自动带上 HTTP Basic 认证，直接打开该会话的网页端对话界面（App 在后台时也能直接拉起）
+- 支持「气泡（Bubble）」提醒，以及一键跳转通知权限 / 电池白名单设置
 - 支持只监听某个指定会话（留空则监听所有会话）
 
 ## 工作方式
@@ -19,13 +22,17 @@ OpenCode (Termux, http://127.0.0.1:49374)
         │  GET /api/event   (SSE, Basic 认证)
         ▼
 App 前台的 ListenService
-        │  session.step.ended (finish=stop) + 会话已空闲
-        │  GET /api/session/<id>/message → 回答摘要
+        │  回答结束 / shell.exited
+        │  GET /api/session/<id>            → 对话标题
+        │  GET /api/session/<id>/message    → 最终回答全文
         ▼
-系统通知 ──点击──▶ WebActivity (WebView) ──▶ /session/<id>
+系统通知 ──点击──▶ WebActivity (WebView) ──▶ /server/<key>/session/<id>
 ```
 
 不需要安装任何 OpenCode 插件，也不依赖公网回调。
+
+OpenCode v2 网页端的会话路由是 `/server/<serverKey>/session/<id>`，其中 `serverKey` 是服务地址的 32 位 FNV-1a 哈希取 base36（`ServerKey.of`）。
+例如 `http://127.0.0.1:49374` → `girwt1`。若路由或网络异常，WebView 会自动退回首页。
 
 ## 配置
 
@@ -39,27 +46,53 @@ App 前台的 ListenService
 
 服务端口可用 `opencode service status` 查看；若想让局域网内其它设备访问，可用 `opencode service set hostname 0.0.0.0`。
 
+### 提醒与后台
+
+App 首页底部提供四个开关/按钮：
+
+- **回答以气泡提醒**：Android 11+ 走 `BubbleMetadata`（每个会话注册一个 dynamic shortcut）
+- **把提醒升为横幅/气泡**：跳转系统通知设置，打开横幅、锁屏与「允许打扰」
+- **关闭电池优化**：跳 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，避免后台 SSE 被系统杀掉（首次启动会主动询问一次）
+- **打开通知类别设置**：直接跳到「回答完成通知」通道
+
+> 若通知只出现在下拉栏而不是横幅，通常是系统记住了旧通道配置：在「通知类别设置」里把横幅、锁屏和气泡全部打开。
+
+## 固定签名
+
+Release APK 使用**固定密钥**签名，保证新版本能覆盖安装旧版本（否则 Android 会报 `package conflicts with existing signature`）。
+
+密钥存放在仓库的 Variables 里（不是明文文件）：
+
+| Variable | 内容 |
+| --- | --- |
+| `SIGNING_KEYSTORE_B64` | PKCS#12 keystore 的 base64 |
+| `SIGNING_STORE_PASSWORD` | store 密码 |
+| `SIGNING_KEY_ALIAS` | 别名 |
+| `SIGNING_KEY_PASSWORD` | key 密码 |
+
+CI 把它们还原成 `signing.properties` 交给 Gradle；没有这些变量时（fork / PR）自动退回 debug 签名，构建不会失败。
+
 ## 获取安装包
 
 - 每次 push 到 `main`：在 Actions → Android CI → Artifacts 下载 `app-debug` / `app-release`。
-- 打 tag（如 `v0.1.0`）：自动创建 GitHub Release 并附上 APK。
+- 打 tag（如 `v0.3.0`）：自动创建 GitHub Release 并附上 APK。
 
-## 自行构建（不要求在本地）
-
-```
-git tag v0.2.0 && git push origin v0.2.0
-```
+国内网络可加镜像前缀下载 Release，例如：
+`https://gh-proxy.com/https://github.com/jason081112/opencode-mobile-notify/releases/download/v0.3.0/app-release.apk`
 
 ## 限制
 
 - Android 13+ 需授予通知权限；App 会申请。
-- 保持监听需要 App 的前台服务常驻，可能被系统电池优化杀掉；可在系统设置里允许后台运行。
-- 通知横幅依赖「回答完成通知」通道的优先级（HIGH）。若系统记住了旧通道配置，请到系统设置 → 应用 → OpenCode Notify → 通知 手动确认横幅与声音已开启。
+- 保持监听需要 App 的前台服务常驻，可能被系统电池优化杀掉；请使用上面的「关闭电池优化」。
+- 通知横幅依赖「回答完成通知」通道的优先级（HIGH）。
+- 气泡需要 Android 11+ 且系统设置里允许该应用显示气泡。
 - 明文 HTTP 已在 manifest 中允许（本地/局域网部署）。
 
 ## 更新记录
 
-- **v0.2.0**：修复 App 在后台时点击通知无法打开网页端的问题（PendingIntent 补 `FLAG_ACTIVITY_CLEAR_TASK`）；通知正文改为回答内容摘要。
+- **v0.3.0**：通知标题改为对话标题；正文改为最终回答全文；新增 Shell 完成通知；新增气泡提醒与电池白名单入口；修复网页端 `host-apis` opener 报错；Release APK 改为固定密钥签名。
+- **v0.2.1**：修复网页路由，改用 `/server/<serverKey>/session/<id>` 深链。
+- **v0.2.0**：修复 App 在后台时点击通知无法打开网页端的问题；通知正文改为回答摘要。
 - **v0.1.0**：首个版本。
 
 ## 许可证

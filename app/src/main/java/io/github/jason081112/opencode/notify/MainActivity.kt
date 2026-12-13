@@ -3,8 +3,11 @@ package io.github.jason081112.opencode.notify
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -34,8 +37,14 @@ class MainActivity : AppCompatActivity() {
         binding.btnToggle.setOnClickListener { toggleListening() }
         binding.btnOpenWeb.setOnClickListener { openWeb() }
         binding.btnLoadSessions.setOnClickListener { loadSessions() }
+        binding.switchBubble.isChecked = prefs.bubble
+        binding.switchBubble.setOnCheckedChangeListener { _, checked -> prefs.bubble = checked }
+        binding.btnAllowInterruptions.setOnClickListener { openNotificationSettings() }
+        binding.btnBattery.setOnClickListener { requestIgnoreBatteryOptimizations() }
+        binding.btnChannelSettings.setOnClickListener { openChannelSettings() }
 
         maybeRequestNotifications()
+        requestBatteryExemptionOnce()
     }
 
     private fun saveSettings() {
@@ -109,5 +118,66 @@ class MainActivity : AppCompatActivity() {
 
     private fun toast(msg: String) {
         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    /** Opens the system notification settings for this app (banners / lock screen / DND). */
+    private fun openNotificationSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        startActivitySafely(intent, "无法打开通知设置")
+    }
+
+    /** Jumps straight to the "回答完成通知" channel so the user can switch on bubbles. */
+    private fun openChannelSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, "answers")
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+        }
+        startActivitySafely(intent, "无法打开通知类别设置")
+    }
+
+    /** Asks the system to stop battery-optimising us so the SSE socket survives in the background. */
+    private fun requestIgnoreBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            toast("系统不需要此设置")
+            return
+        }
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm?.isIgnoringBatteryOptimizations(packageName) == true) {
+            toast("已是「不受电池限制」状态 ✓")
+            return
+        }
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            .setData(Uri.parse("package:$packageName"))
+        startActivitySafely(intent, "请在系统设置里把本应用设为「不受限制」")
+    }
+
+    /** On first launch, nudge the user once; afterwards it is a manual button. */
+    private fun requestBatteryExemptionOnce() {
+        if (prefs.batteryAsked) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm?.isIgnoringBatteryOptimizations(packageName) == true) return
+        prefs.batteryAsked = true
+        // Delay slightly so the activity is fully laid out before the system dialog appears.
+        binding.root.postDelayed({ requestIgnoreBatteryOptimizations() }, 800)
+    }
+
+    private fun startActivitySafely(intent: Intent, fallbackMessage: String) {
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.fromParts("package", packageName, null))
+                )
+            } catch (_: Exception) {
+                toast(fallbackMessage)
+            }
+        }
     }
 }

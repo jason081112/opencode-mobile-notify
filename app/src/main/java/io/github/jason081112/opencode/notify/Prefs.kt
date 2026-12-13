@@ -24,6 +24,16 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_SESSION, "")?.trim().orEmpty()
         set(value) = sp.edit().putString(KEY_SESSION, value.trim()).apply()
 
+    /** Show new answers as chat bubbles (Android 11+ only; ignored elsewhere). */
+    var bubble: Boolean
+        get() = sp.getBoolean(KEY_BUBBLE, true)
+        set(value) = sp.edit().putBoolean(KEY_BUBBLE, value).apply()
+
+    /** True once the app has asked the system to exempt us from battery optimisation. */
+    var batteryAsked: Boolean
+        get() = sp.getBoolean(KEY_BATTERY_ASKED, false)
+        set(value) = sp.edit().putBoolean(KEY_BATTERY_ASKED, value).apply()
+
     fun isConfigured(): Boolean = baseUrl.isNotBlank() && password.isNotBlank()
 
     companion object {
@@ -31,6 +41,8 @@ class Prefs(context: Context) {
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_PASSWORD = "password"
         private const val KEY_SESSION = "session_id"
+        private const val KEY_BUBBLE = "bubble"
+        private const val KEY_BATTERY_ASKED = "battery_asked"
 
         fun normalizeUrl(raw: String): String {
             var url = raw.trim()

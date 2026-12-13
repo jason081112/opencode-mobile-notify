@@ -2,6 +2,7 @@ package io.github.jason081112.opencode.notify
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
@@ -38,6 +39,16 @@ class WebActivity : AppCompatActivity() {
         }
         CookieManager.getInstance().setAcceptCookie(true)
 
+        // The desktop web UI assumes it was opened as a popup from a host page and reads
+        // window.opener (host-apis "Cannot read properties of undefined (reading 'type')").
+        // A plain WebView has no opener, so force every target=_blank link to load in this
+        // WebView as a fresh window instead of handing it to a browser/child window.
+        with(binding.webView.settings) {
+            setSupportMultipleWindows(false)
+            javaScriptCanOpenWindowsAutomatically = false
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(binding.webView, true)
+
         binding.webView.webViewClient = object : WebViewClient() {
             override fun onReceivedHttpAuthRequest(
                 view: WebView,
@@ -47,16 +58,19 @@ class WebActivity : AppCompatActivity() {
             ) {
                 handler.proceed("opencode", prefs.password)
             }
-        }
-        binding.webView.webChromeClient = WebChromeClient()
-        binding.webView.webViewClient = object : WebViewClient() {
-            override fun onReceivedHttpAuthRequest(
+
+            override fun shouldOverrideUrlLoading(
                 view: WebView,
-                handler: HttpAuthHandler,
-                host: String,
-                realm: String,
-            ) {
-                handler.proceed("opencode", prefs.password)
+                request: android.webkit.WebResourceRequest,
+            ): Boolean {
+                // Keep any external link inside the current WebView rather than spawning a
+                // new window (which would have no opener and hit the same host-apis bug).
+                val target = request.url
+                if (request.isForMainFrame && target.host != Uri.parse(prefs.baseUrl).host) {
+                    view.loadUrl(target.toString())
+                    return true
+                }
+                return false
             }
 
             override fun onReceivedError(
@@ -77,6 +91,17 @@ class WebActivity : AppCompatActivity() {
         }
 
         loadTarget(sessionId)
+    }
+
+    /** Re-attach the WebView after a configuration change so the chat is not reloaded. */
+    override fun onResume() {
+        super.onResume()
+        binding.webView.onResume()
+    }
+
+    override fun onPause() {
+        binding.webView.onPause()
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {

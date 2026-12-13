@@ -98,6 +98,32 @@ object OpenCodeApi {
         return if (flat.length <= maxChars) flat else flat.take(maxChars).trimEnd() + "…"
     }
 
+    /**
+     * Full final answer of the newest turn: the last assistant message that carries
+     * visible text (tool-only messages and folded tool output are skipped). No truncation
+     * so the notification can expand to the complete reply.
+     */
+    fun fetchFinalAnswer(baseUrl: String, password: String, sessionId: String): String? {
+        val body = fetchJson(baseUrl, password, "/api/session/$sessionId/message") ?: return null
+        val text = SessionListParser.parseLastAssistantText(body) ?: return null
+        val flat = normalize(text)
+        return flat.ifEmpty { null }
+    }
+
+    /** Conversation title from /api/session/{id}, used as the notification title. */
+    fun fetchSessionTitle(baseUrl: String, password: String, sessionId: String): String? {
+        val body = fetchJson(baseUrl, password, "/api/session/$sessionId") ?: return null
+        return SessionListParser.parseTitle(body)
+    }
+
+    /** Collapses whitespace and drops blank lines so notification text stays readable. */
+    fun normalize(text: String): String =
+        text.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+            .trim()
+
     private fun fetchJson(baseUrl: String, password: String, path: String): String? {
         val url = URL("${Prefs.normalizeUrl(baseUrl)}$path")
         val conn = url.openConnection() as HttpURLConnection
