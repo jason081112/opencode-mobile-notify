@@ -26,7 +26,7 @@ class Prefs(context: Context) {
 
     /** Show new answers as chat bubbles (Android 11+ only; ignored elsewhere). */
     var bubble: Boolean
-        get() = sp.getBoolean(KEY_BUBBLE, true)
+        get() = sp.getBoolean(KEY_BUBBLE, false)
         set(value) = sp.edit().putBoolean(KEY_BUBBLE, value).apply()
 
     /** True once the app has asked the system to exempt us from battery optimisation. */

@@ -12,6 +12,9 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import org.json.JSONObject
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -253,18 +256,22 @@ class ListenService : Service() {
     /** Adds bubble support (Android 11+) so the answer shows as a chat head instead of a banner. */
     private fun applyBubble(builder: Notification.Builder, p: Prefs, sessionId: String) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !p.bubble) return
-        val shortcutLabel = sessionTitle(sessionId, p).take(40)
-        // A bubble needs a dynamic shortcut plus an icon; both identify the conversation.
-        val shortcutId = ConversationShortcuts.ensure(this, sessionId, shortcutLabel)
-        val icon = Icon.createWithResource(this, android.R.drawable.stat_notify_chat)
-        val intent = contentIntentFor(sessionId, sessionId.hashCode())
-        builder.setShortcutId(shortcutId)
-        builder.setBubbleMetadata(
-            Notification.BubbleMetadata.Builder(intent, icon)
-                .setDesiredHeight(620)
-                .setAutoExpandBubble(false)
-                .build()
-        )
+        // Bubble construction can throw (ShortcutInfo / BubbleMetadata limits, missing icon,
+        // launcher quirks). Never let that kill the notification — fall back to a plain one.
+        runCatching {
+            val shortcutLabel = sessionTitle(sessionId, p).take(40)
+            // A bubble needs a dynamic shortcut plus an icon; both identify the conversation.
+            val shortcutId = ConversationShortcuts.ensure(this, sessionId, shortcutLabel)
+            val icon = Icon.createWithResource(this, android.R.drawable.stat_notify_chat)
+            val intent = contentIntentFor(sessionId, sessionId.hashCode())
+            builder.setShortcutId(shortcutId)
+            builder.setBubbleMetadata(
+                Notification.BubbleMetadata.Builder(intent, icon)
+                    .setDesiredHeight(620)
+                    .setAutoExpandBubble(false)
+                    .build()
+            )
+        }.onFailure { logCrash("applyBubble", it) }
     }
 
     private fun notifyAnswerDone(sessionId: String, title: String, answer: String?, p: Prefs) {
@@ -283,8 +290,10 @@ class ListenService : Service() {
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setContentIntent(contentIntentFor(sessionId, sessionId.hashCode()))
         applyBubble(builder, p, sessionId)
-        getSystemService(NotificationManager::class.java)
-            .notify(sessionId.hashCode(), builder.build())
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                .notify(sessionId.hashCode(), builder.build())
+        }.onFailure { logCrash("notifyAnswerDone", it) }
     }
 
     private fun notifyShellDone(sessionId: String, command: String, exitCode: Int, p: Prefs) {
@@ -312,6 +321,19 @@ class ListenService : Service() {
             .setSmallIcon(android.R.drawable.stat_notify_error)
             .setAutoCancel(true)
         getSystemService(NotificationManager::class.java).notify(STATUS_ID, builder.build())
+    }
+
+    /**
+     * Appends a caught exception to filesDir/crash.log so the user can read it back
+     * (MainActivity surfaces the last line). Best-effort; never throws.
+     */
+    private fun logCrash(tag: String, t: Throwable) {
+        runCatching {
+            val sw = StringWriter()
+            t.printStackTrace(PrintWriter(sw))
+            val line = "${System.currentTimeMillis()} [$tag] ${sw.toString().replace('\n', ' ')}\n"
+            File(filesDir, "crash.log").appendText(line)
+        }
     }
 
     private fun pendingFlags(): Int {

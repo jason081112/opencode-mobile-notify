@@ -45,6 +45,16 @@ class MainActivity : AppCompatActivity() {
 
         maybeRequestNotifications()
         requestBatteryExemptionOnce()
+        showLastCrash()
+    }
+
+    /** Surfaces the last caught crash line from the listen service, if any. */
+    private fun showLastCrash() {
+        val f = java.io.File(filesDir, "crash.log")
+        if (!f.exists()) return
+        val last = f.readLines().lastOrNull()?.take(400) ?: return
+        binding.txtSessions.visibility = android.view.View.VISIBLE
+        binding.txtSessions.text = "上次异常：$last"
     }
 
     private fun saveSettings() {
