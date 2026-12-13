@@ -340,23 +340,23 @@ def build_pkcs12(keystore_path: str, password: str, alias: str):
             sequence(oid("1.2.840.113549.1.9.21"), set_of(octets(local_key_id))),
         )
 
-    # ShroudedKeyBag: the private key, encrypted with PBES2 (this is what keytool reads).
-    key_bag = sequence(
-        sequence(oid("1.2.840.113549.1.12.10.1.2"), tlv(0xA0, bag_attrs()), encrypted_key),
-    )
-    # CertBag: the self-signed certificate, stored unencrypted as x509Certificate.
-    cert_bag = sequence(
-        sequence(
-            oid("1.2.840.113549.1.12.10.1.3"),
-            sequence(oid("1.2.840.113549.1.9.22.1"), tlv(0xA0, octets(cert))),
-        ),
+    # Bag structure (RFC 7292): SafeBag ::= SEQUENCE { bagId, bagValue [0] EXPLICIT, bagAttributes SET OPTIONAL }
+    def safe_bag(bag_oid: str, bag_value: bytes, attrs: bytes) -> bytes:
+        return sequence(oid(bag_oid), tlv(0xA0, bag_value), attrs)
+
+    # ShroudedKeyBag holds an EncryptedPrivateKeyInfo; CertBag holds a CertBag{ x509Certificate [0] }.
+    key_bag = safe_bag("1.2.840.113549.1.12.10.1.2", encrypted_key, bag_attrs())
+    cert_bag = safe_bag(
+        "1.2.840.113549.1.12.10.1.3",
+        sequence(oid("1.2.840.113549.1.9.22.1"), tlv(0xA0, octets(cert))),
+        bag_attrs(),
     )
     auth_safe_body = sequence(key_bag, cert_bag)
 
-    # AuthenticatedSafe is PKCS#7 ContentInfo -> [0] OCTET STRING(DER) -> two ContentInfos.
+    # AuthenticatedSafe ::= SEQUENCE OF ContentInfo { data [0] EXPLICIT OCTET STRING(DER of SEQUENCE OF SafeBag) }
     inner = sequence(
-        sequence(oid("1.2.840.113549.1.12.10.1.1"), tlv(0xA0, sequence(key_bag))),
-        sequence(oid("1.2.840.113549.1.12.10.1.1"), tlv(0xA0, sequence(cert_bag))),
+        sequence(oid("1.2.840.113549.1.12.10.1.1"), tlv(0xA0, octets(sequence(key_bag)))),
+        sequence(oid("1.2.840.113549.1.12.10.1.1"), tlv(0xA0, octets(sequence(cert_bag)))),
     )
 
     salt = secrets.token_bytes(16)
@@ -366,7 +366,7 @@ def build_pkcs12(keystore_path: str, password: str, alias: str):
     pad_len = 16 - (len(inner) % 16)
     padded = inner + bytes([pad_len]) * pad_len
     ciphertext = _aes256_cbc_encrypt(key, iv, padded)
-    # EncryptedData, mimicking what keytool/jarsigner produce.
+    # EncryptedData.
     encrypted_content = sequence(
         sequence(
             oid(PBES2_AES256_CBC),
@@ -377,17 +377,14 @@ def build_pkcs12(keystore_path: str, password: str, alias: str):
         ),
         tlv(0xA0, octets(ciphertext)),
     )
-    encrypted_data = sequence(
-        integer(0),
+    encrypted_data = sequence(integer(0), sequence(
         sequence(oid("1.2.840.113549.1.12.10.1.1")),
-        sequence(
-            sequence(oid("1.2.840.113549.1.7.1"), tlv(0xA0, sequence())),
-            encrypted_content,
-        ),
-    )
+        sequence(sequence(oid("1.2.840.113549.1.7.1"), tlv(0xA0, sequence())), encrypted_content),
+    ))
     content_info = sequence(oid("1.2.840.113549.1.7.1"), tlv(0xA0, encrypted_data))
 
-    mac = pbmac1(password_bmp, auth_safe_body)
+    # MAC over the *cleartext* content bytes, using PBMAC1 (keytool/SunJSSE expect a MAC).
+    mac = pbmac1(password_bmp, inner)
     pfx = sequence(integer(3), content_info, mac)
 
     with open(keystore_path, "wb") as fh:
