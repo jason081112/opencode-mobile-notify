@@ -9,7 +9,8 @@ plugins {
 // file is missing (local builds, forks, pull requests) the release build falls back to the
 // debug key so the build still succeeds.
 val signingProps = Properties()
-val signingFile = rootProject.file("signing.properties")val hasStableKey = signingFile.exists()
+val signingFile = rootProject.file("signing.properties")
+val hasStableKey = signingFile.exists()
 if (hasStableKey) {
     signingFile.inputStream().use { signingProps.load(it) }
 }
