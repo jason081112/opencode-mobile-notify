@@ -101,20 +101,6 @@ class WebActivity : AppCompatActivity() {
         loadTarget(sessionId)
     }
 
-    private companion object {
-        /**
-         * URL.canParse polyfill: falls back to constructing a URL and catching, matching
-         * the spec closely enough for the web UI's server-key normalisation checks.
-         */
-        const val POLYFILL_JS = """
-            if (typeof URL.canParse !== 'function') {
-                URL.canParse = function (v, base) {
-                    try { return !!new URL(v, base); } catch (e) { return false; }
-                };
-            }
-        """.trimIndent()
-    }
-
     /** Re-attach the WebView after a configuration change so the chat is not reloaded. */
     override fun onResume() {
         super.onResume()
@@ -143,5 +129,17 @@ class WebActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_SESSION_ID = "session_id"
+
+        /**
+         * URL.canParse polyfill: falls back to constructing a URL and catching, matching
+         * the spec closely enough for the web UI's server-key normalisation checks.
+         */
+        val POLYFILL_JS = """
+            if (typeof URL.canParse !== 'function') {
+                URL.canParse = function (v, base) {
+                    try { return !!new URL(v, base); } catch (e) { return false; }
+                };
+            }
+        """.trimIndent()
     }
 }
