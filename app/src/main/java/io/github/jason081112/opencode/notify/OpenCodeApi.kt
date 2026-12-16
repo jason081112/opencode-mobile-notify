@@ -31,11 +31,14 @@ object OpenCodeApi {
 
     /**
      * Opens the /api/event SSE stream and calls [onEvent] with each `data:` payload.
-     * Blocks until the stream ends or [onEvent] returns false.
+     * A read timeout is set instead of 0: if the server sends nothing (no events, no
+     * heartbeat) for [READ_TIMEOUT_MS], readLine throws and the caller's reconnect loop
+     * opens a fresh stream, so a half-dead socket cannot silently stall the listener.
      */
     fun streamEvents(
         baseUrl: String,
         password: String,
+        readTimeoutMs: Long = 90_000L,
         onEvent: (String) -> Boolean,
     ) {
         val url = URL("${Prefs.normalizeUrl(baseUrl)}/api/event")
@@ -44,7 +47,7 @@ object OpenCodeApi {
         conn.setRequestProperty("Accept", "text/event-stream")
         conn.setRequestProperty("Authorization", basicAuthHeader(password))
         conn.connectTimeout = 10_000
-        conn.readTimeout = 0 // SSE is long-lived
+        conn.readTimeout = readTimeoutMs.toInt() // heartbeat/keep-alive watchdog
         try {
             val code = conn.responseCode
             if (code !in 200..299) return
@@ -64,7 +67,8 @@ object OpenCodeApi {
                             if (data.isNotEmpty()) data.append('\n')
                             data.append(line.substring(5).trimStart())
                         }
-                        // Comments like ": heartbeat" are ignored.
+                        // Comments like ": heartbeat" reset the read timeout implicitly
+                        // (any byte arrival counts) and are otherwise ignored.
                     }
                 }
             }
@@ -96,6 +100,21 @@ object OpenCodeApi {
         val flat = text.replace(Regex("\\s+"), " ").trim()
         if (flat.isEmpty()) return null
         return if (flat.length <= maxChars) flat else flat.take(maxChars).trimEnd() + "…"
+    }
+
+    /**
+     * Full final answer of the newest turn plus its assistant message id: the first
+     * assistant message that carries visible text. The id is used by the listen
+     * service to deduplicate notifications.
+     */
+    fun fetchLatestAssistantMessage(
+        baseUrl: String,
+        password: String,
+        sessionId: String,
+    ): Pair<String, String>? {
+        val body = fetchJson(baseUrl, password, "/api/session/$sessionId/message") ?: return null
+        val msg = SessionListParser.parseLastAssistantMessage(body) ?: return null
+        return msg.first to OpenCodeApi.normalize(msg.second)
     }
 
     /**

@@ -12,3 +12,7 @@ local.properties
 *.hprof
 signing.properties
 *.keystore
+__pycache__/
+release.keystore.b64
+scripts/push-via-api.sh.bak
+release.keystore

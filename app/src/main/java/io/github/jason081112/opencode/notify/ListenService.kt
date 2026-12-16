@@ -11,19 +11,26 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import org.json.JSONObject
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground service that keeps an SSE connection to OpenCode's /api/event stream and
  * posts a local notification whenever a turn of an answer (or a shell command) finishes.
  *
- * "Turn finished" is detected when a session.step.ended event has finish == "stop"
- * (i.e. the model stopped generating, not just handed off to tools) and the session
- * is no longer reported running. This is resilient to multi-step tool use.
+ * "Turn finished" is detected from the session.execution.* events:
+ *  - session.execution.succeeded   -> completed normally
+ *  - session.execution.failed      -> completed with an error
+ *  - session.execution.interrupted -> the user aborted the turn
+ * The legacy session.step.ended (finish == "stop") and session.idle events are kept as a
+ * fallback for older OpenCode servers that do not emit execution events yet; both paths
+ * funnel into the same notify flow, and message-ID deduplication below prevents the two
+ * paths from double-notifying the same reply.
  *
  * Shell commands are reported from shell.exited events, which the server emits for
  * every background/foreground command started by the agent.
@@ -33,11 +40,38 @@ class ListenService : Service() {
     private val running = AtomicBoolean(false)
     private var worker: Thread? = null
     private var prefs: Prefs? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
         createChannels()
+        checkStartupPrerequisites()
+    }
+
+    /**
+     * Best-effort startup checks: the notification channel may have been disabled by
+     * the user, and aggressive OEMs need the app on the auto-start whitelist (no public
+     * API exists, so we only surface a hint in the listen notification). The battery
+     * exemption itself is requested once from MainActivity, which owns the dialog flow.
+     */
+    private fun checkStartupPrerequisites() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    notifyStatus("缺少通知权限：回答完成将无法提醒，请在应用设置中开启通知")
+                    return
+                }
+            }
+            val nm = getSystemService(NotificationManager::class.java)
+            if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                nm.getNotificationChannel(CHANNEL_ANSWERS)?.importance == NotificationManager.IMPORTANCE_NONE
+            ) {
+                notifyStatus("「回答完成通知」类别已被关闭，请在通知设置中重新开启")
+            }
+        }.onFailure { logCrash("checkStartupPrerequisites", it) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -46,6 +80,7 @@ class ListenService : Service() {
                 stopForeground(true)
                 stopSelf()
                 running.set(false)
+                releaseWakeLock()
                 return START_NOT_STICKY
             }
             else -> startListening()
@@ -57,6 +92,7 @@ class ListenService : Service() {
         running.set(false)
         worker?.interrupt()
         worker = null
+        releaseWakeLock()
         super.onDestroy()
     }
 
@@ -65,8 +101,30 @@ class ListenService : Service() {
     private fun startListening() {
         if (running.get()) return
         running.set(true)
+        acquireWakeLock()
         startAsForeground()
         reconnectLoop()
+        startActivePoller()
+    }
+
+    /**
+     * Holds a PARTIAL_WAKE_LOCK for the whole listening lifetime so the CPU keeps the
+     * SSE socket alive on devices that aggressively suspend. PARTIAL_WAKE_LOCK needs no
+     * manifest permission beyond WAKE_LOCK (already declared).
+     */
+    private fun acquireWakeLock() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpenCodeNotify:Listen").apply {
+                setReferenceCounted(false)
+                acquire(0L /* until released */)
+            }
+        }.onFailure { logCrash("acquireWakeLock", it) }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
     }
 
     private fun startAsForeground() {
@@ -89,6 +147,7 @@ class ListenService : Service() {
                     break
                 }
                 try {
+                    updateStatus("已连接")
                     OpenCodeApi.streamEvents(p.baseUrl, p.password) { payload ->
                         if (!running.get()) return@streamEvents false
                         handleEvent(payload, p)
@@ -97,9 +156,10 @@ class ListenService : Service() {
                     backoffMs = 2_000L
                 } catch (e: InterruptedException) {
                     break
-                } catch (_: Exception) {
-                    // fall through to backoff
+                } catch (e: Exception) {
+                    // fall through to backoff; streamEvents throws on read-timeout silence
                 }
+                updateStatus("已断开，正在重连…")
                 if (!running.get()) break
                 try {
                     Thread.sleep(backoffMs)
@@ -111,10 +171,63 @@ class ListenService : Service() {
         }.apply { isDaemon = true; start() }
     }
 
+    // ---- Keep-alive / watchdog ----
+
+    /** Epoch ms of the last event seen on the SSE stream; drives the watchdog. */
+    private val lastEventAt = AtomicLong(0)
+
+    /**
+     * Watchdog: if the SSE stream has been silent for [SILENCE_TIMEOUT_MS] (no events,
+     * no heartbeats), the socket is probably half-dead, so wake the stream up by
+     * interrupting the worker — streamEvents throws, the reconnect loop reconnects.
+     * A periodic poll of /api/session/active acts as a fallback catch-up if the SSE
+     * stream keeps failing entirely.
+     */
+    private fun startActivePoller() {
+        Thread {
+            while (running.get()) {
+                try { Thread.sleep(POLL_INTERVAL_MS) } catch (_: InterruptedException) { break }
+                if (!running.get()) break
+                val p = prefs ?: break
+                val silentFor = System.currentTimeMillis() - lastEventAt.get()
+                if (silentFor > SILENCE_TIMEOUT_MS) {
+                    worker?.interrupt()
+                    continue
+                }
+                // Fallback catch-up: if the stream is dead but the poller still works,
+                // check whether any session just went idle and notify on it.
+                val active = try {
+                    ActivityProbe.runningSessions(p.baseUrl, p.password)
+                } catch (_: Exception) {
+                    emptySet()
+                }
+                val idleSnapshot = synchronized(busySessions) { busySessions.toSet() }
+                for (id in idleSnapshot) {
+                    if (id !in active) markIdleFromPoll(id, p)
+                }
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    /** Poller-driven idle confirmation, same flow as the event-driven path. */
+    private fun markIdleFromPoll(sessionId: String, p: Prefs) {
+        val filter = p.sessionId
+        if (filter.isNotBlank() && filter != sessionId) return
+        maybeNotify(sessionId, p)
+    }
+
     private var busySessions: MutableSet<String> = mutableSetOf()
-    private var lastNotifiedAt: MutableMap<String, Long> = mutableMapOf()
+
+    /**
+     * Deduplication: the message id of the assistant reply we last notified per session.
+     * Replaces the old 3s time throttle — same message never notifies twice (event path
+     * and poller fallback can both fire for one turn), while genuinely new messages
+     * always notify regardless of timing.
+     */
+    private var lastNotifiedMessageId: MutableMap<String, String> = mutableMapOf()
 
     private fun handleEvent(payload: String, p: Prefs) {
+        lastEventAt.set(System.currentTimeMillis())
         val obj = try { JSONObject(payload) } catch (_: Exception) { return }
         val type = obj.optString("type")
         val data = obj.optJSONObject("data") ?: return
@@ -127,15 +240,32 @@ class ListenService : Service() {
         when (type) {
             "session.step.started" -> busySessions.add(sessionId)
 
+            // End-of-turn signals. The execution events are the primary source on
+            // current servers; step.ended/idle stay as a fallback for older servers.
+            // Both paths converge on maybeNotify, which dedups by message id.
+            "session.execution.succeeded",
+            "session.execution.interrupted" -> markMaybeIdle(sessionId, p)
+
+            "session.execution.failed" -> {
+                titleCache.remove(sessionId) // an error turn may have changed the title
+                markMaybeIdle(sessionId, p)
+            }
+
+            // Legacy fallback (older servers without execution events).
             "session.step.ended" -> {
                 val finish = data.optString("finish")
                 // "stop" = model produced final text and stopped. "tool-calls" means more work follows.
                 if (finish == "stop") {
-                    markMaybeIdle(sessionId, data.optString("assistantMessageID"), p)
+                    markMaybeIdle(sessionId, p)
                 }
             }
 
-            "session.idle" -> markMaybeIdle(sessionId, "", p)
+            "session.idle" -> markMaybeIdle(sessionId, p)
+
+            "session.updated", "session.changed" -> {
+                // The title can be renamed mid-session; drop the cache entry.
+                titleCache.remove(sessionId)
+            }
 
             "shell.exited", "shell.completed" -> {
                 val code = data.optInt("exitCode", data.optInt("code", Int.MIN_VALUE))
@@ -145,38 +275,53 @@ class ListenService : Service() {
         }
     }
 
-    /**
-     * Confirms the session really went idle before notifying, to avoid firing
-     * between a "stop" step and a follow-up step in the same turn.
-     */
-    private fun markMaybeIdle(sessionId: String, assistantMessageId: String, p: Prefs) {
+    /** Marks a session as waiting for idle-confirmation, then runs the notify flow. */
+    private fun markMaybeIdle(sessionId: String, p: Prefs) {
+        busySessions.add(sessionId)
         Thread {
             // Give the server a brief moment to clear its running state.
             try { Thread.sleep(600) } catch (_: InterruptedException) { return@Thread }
             if (!running.get()) return@Thread
-            val stillRunning = try {
-                ActivityProbe.runningSessions(p.baseUrl, p.password).contains(sessionId)
-            } catch (_: Exception) {
-                false
-            }
-            if (stillRunning) return@Thread
-
-            val now = System.currentTimeMillis()
-            val last = lastNotifiedAt[sessionId] ?: 0L
-            if (now - last < 3_000) return@Thread
-            lastNotifiedAt[sessionId] = now
-            busySessions.remove(sessionId)
-            val answer = try {
-                OpenCodeApi.fetchFinalAnswer(p.baseUrl, p.password, sessionId)
-            } catch (_: Exception) {
-                null
-            }
-            val title = sessionTitle(sessionId, p)
-            notifyAnswerDone(sessionId, title, answer, p)
+            maybeNotify(sessionId, p)
         }.apply { isDaemon = true; start() }
     }
 
-    /** Cached conversation titles; the title rarely changes within a listening session. */
+    /**
+     * Confirms the session really went idle, then notifies once per NEW assistant reply,
+     * keyed by the latest assistant message id (replaces the old fixed 3s throttle).
+     */
+    private fun maybeNotify(sessionId: String, p: Prefs) {
+        val stillRunning = try {
+            ActivityProbe.runningSessions(p.baseUrl, p.password).contains(sessionId)
+        } catch (_: Exception) {
+            false
+        }
+        if (stillRunning) return
+
+        // Fetch the latest assistant message first; its id is the dedup key, so the
+        // event path and the poller fallback cannot double-notify the same reply.
+        val msg = try {
+            OpenCodeApi.fetchLatestAssistantMessage(p.baseUrl, p.password, sessionId)
+        } catch (_: Exception) {
+            null
+        }
+        val answerId = msg?.first ?: ""
+        val answer = msg?.second
+        if (answerId.isNotEmpty()) {
+            val known = synchronized(lastNotifiedMessageId) { lastNotifiedMessageId[sessionId] }
+            if (known == answerId) {
+                busySessions.remove(sessionId)
+                return // same message we already notified — skip silently
+            }
+            synchronized(lastNotifiedMessageId) { lastNotifiedMessageId[sessionId] = answerId }
+        }
+
+        busySessions.remove(sessionId)
+        val title = sessionTitle(sessionId, p)
+        notifyAnswerDone(sessionId, title, answer, p)
+    }
+
+    /** Cached conversation titles; invalidated when a session's title may have changed. */
     private val titleCache = mutableMapOf<String, String>()
 
     private fun sessionTitle(sessionId: String, p: Prefs): String {
@@ -234,10 +379,35 @@ class ListenService : Service() {
         return baseBuilder(CHANNEL_LISTEN)
             .setContentTitle(getString(R.string.notif_listening))
             .setContentText(Prefs(this).baseUrl)
+            .setStyle(Notification.BigTextStyle().bigText(Prefs(this).baseUrl + "\n" + statusText))
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setOngoing(true)
             .setContentIntent(openMain)
             .build()
+    }
+
+    /** Connection status line shown in the foreground notification. */
+    @Volatile
+    private var statusText: String = ""
+    private val statusLock = Any()
+
+    private fun updateStatus(text: String) {
+        synchronized(statusLock) { statusText = text }
+        if (!running.get()) return
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            nm.notify(FOREGROUND_ID, buildForegroundNotification())
+        }
+    }
+
+    private fun notifyStatus(text: String) {
+        updateStatus(text)
+        val builder = baseBuilder(CHANNEL_ANSWERS)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setAutoCancel(true)
+        getSystemService(NotificationManager::class.java).notify(STATUS_ID, builder.build())
     }
 
     private fun contentIntentFor(sessionId: String, requestCode: Int): PendingIntent {
@@ -327,15 +497,6 @@ class ListenService : Service() {
             .notify(("shell:" + command + sessionId).hashCode(), builder.build())
     }
 
-    private fun notifyStatus(text: String) {
-        val builder = baseBuilder(CHANNEL_ANSWERS)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_notify_error)
-            .setAutoCancel(true)
-        getSystemService(NotificationManager::class.java).notify(STATUS_ID, builder.build())
-    }
-
     /**
      * Appends a caught exception to filesDir/crash.log so the user can read it back
      * (MainActivity surfaces the last line). Best-effort; never throws.
@@ -363,6 +524,11 @@ class ListenService : Service() {
         private const val CHANNEL_SHELL = "shell"
         private const val FOREGROUND_ID = 1
         private const val STATUS_ID = 2
+
+        /** SSE silence beyond this is treated as a dead socket and forces a reconnect. */
+        private const val SILENCE_TIMEOUT_MS = 90_000L
+        /** Watchdog/poller tick. */
+        private const val POLL_INTERVAL_MS = 60_000L
 
         const val ACTION_START = "io.github.jason081112.opencode.notify.START"
         const val ACTION_STOP = "io.github.jason081112.opencode.notify.STOP"

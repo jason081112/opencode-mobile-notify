@@ -12,7 +12,7 @@ permissions:
 
 # Every release must be signed with the same key, otherwise Android refuses to install a
 # newer version over an older one. The keystore lives in a repository variable
-# (SIGNING_KEYSTORE_B64) and its alias in another; see scripts/setup-signing.sh.
+# (SIGNING_KEYSTORE_B64) and its alias in another; see scripts/bootstrap-signing.sh.
 env:
   SIGNING_KEYSTORE_FILE: ${{ github.workspace }}/release.keystore
 

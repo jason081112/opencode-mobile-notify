@@ -58,14 +58,19 @@ object SessionListParser {
     }
 
     /**
-     * Parses /api/session/{id}/message and returns the text of the newest assistant
-     * message that has visible text. Tool-only messages are skipped, and tool output
-     * blocks (state.content) are never included, so the result is the final reply text
-     * that the web UI shows after the collapsed tool section.
+     * Parses /api/session/{id}/message and returns (id, text) of the newest assistant
+     * message that has visible text. The server returns messages with the NEWEST first
+     * (index 0), so we scan from the start and take the first match. Reasoning and
+     * tool-only messages are skipped, and tool output blocks are never included, so
+     * the result is the final reply text that the web UI shows after the collapsed
+     * tool section.
      */
-    fun parseLastAssistantText(body: String): String? {
+    fun parseLastAssistantText(body: String): String? = parseLastAssistantMessage(body)?.second
+
+    /** Same scan as [parseLastAssistantText], but also returns the message id. */
+    fun parseLastAssistantMessage(body: String): Pair<String, String>? {
         val arr = messagesOf(body) ?: return null
-        for (i in arr.length() - 1 downTo 0) {
+        for (i in 0 until arr.length()) {
             val msg = arr.optJSONObject(i) ?: continue
             if (msg.optString("type") != "assistant") continue
             val content = msg.optJSONArray("content") ?: continue
@@ -76,7 +81,10 @@ object SessionListParser {
                 val t = part.optString("text").trim()
                 if (t.isNotEmpty()) texts.add(t)
             }
-            if (texts.isNotEmpty()) return texts.joinToString("\n\n")
+            if (texts.isNotEmpty()) {
+                val id = msg.optString("id").ifBlank { msg.optString("messageID") }
+                return id to texts.joinToString("\n\n")
+            }
         }
         return null
     }
