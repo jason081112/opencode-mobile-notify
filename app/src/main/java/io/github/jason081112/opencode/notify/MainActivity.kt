@@ -78,7 +78,7 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
                 WebView.getCurrentWebViewPackage()?.let {
-                    b.appendLine("webview: ${it.name} ${it.versionName}")
+                    b.appendLine("webview: ${it.packageName} ${it.versionName}")
                 }
             }
         }

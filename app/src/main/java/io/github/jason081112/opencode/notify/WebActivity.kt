@@ -335,7 +335,7 @@ class WebActivity : AppCompatActivity() {
         /** In-memory ring buffer of recent WebView console messages for debug export. */
         object ConsoleLog {
             private const val MAX_LINES = 300
-            private val lines = ArrayDeque<String>(MAX_LINES)
+            private val lines = ArrayDeque<String>()
 
             fun append(line: String) {
                 synchronized(lines) {
