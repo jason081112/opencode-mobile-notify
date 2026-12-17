@@ -91,7 +91,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         // WebView console ring buffer from WebActivity sessions.
-        val console = WebActivity.ServerStore.ConsoleLog.dump()
+        val console = ConsoleLog.dump()
         if (console.isNotBlank()) {
             b.appendLine("webview console:").appendLine(scrubSecrets(console))
         }

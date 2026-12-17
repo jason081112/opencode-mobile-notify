@@ -23,6 +23,21 @@ import io.github.jason081112.opencode.notify.databinding.ActivityWebBinding
  * Shows the OpenCode web conversation UI in a WebView and supplies the HTTP Basic
  * credentials for every request, so the user lands straight in the chat.
  */
+/** In-memory ring buffer of recent WebView console messages for debug export. */
+object ConsoleLog {
+    private const val MAX_LINES = 300
+    private val lines = ArrayDeque<String>()
+
+    fun append(line: String) {
+        synchronized(lines) {
+            if (lines.size >= MAX_LINES) lines.removeFirst()
+            lines.addLast(line.take(500))
+        }
+    }
+
+    fun dump(): String = synchronized(lines) { lines.joinToString("\n") }
+}
+
 class WebActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityWebBinding
@@ -331,21 +346,6 @@ class WebActivity : AppCompatActivity() {
         /** Prefs values captured on the UI thread for ServerStore; set in onCreate. */
         private var prefsUrl: String = ""
         private var prefsPassword: String = ""
-
-        /** In-memory ring buffer of recent WebView console messages for debug export. */
-        object ConsoleLog {
-            private const val MAX_LINES = 300
-            private val lines = ArrayDeque<String>()
-
-            fun append(line: String) {
-                synchronized(lines) {
-                    if (lines.size >= MAX_LINES) lines.removeFirst()
-                    lines.addLast(line.take(500))
-                }
-            }
-
-            fun dump(): String = synchronized(lines) { lines.joinToString("\n") }
-        }
 
         /**
          * URL.canParse polyfill: falls back to constructing a URL and catching, matching
