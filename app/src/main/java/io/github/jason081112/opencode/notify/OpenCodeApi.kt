@@ -86,6 +86,15 @@ object OpenCodeApi {
     }
 
     /**
+     * Messages endpoint. `?order=desc` makes the array newest-first (index 0), which
+     * the parsers rely on; appended with `&` if other params are added later.
+     */
+    private fun messagesPath(sessionId: String): String {
+        val base = "/api/session/${Uri.encode(sessionId)}/message"
+        return "$base?order=desc"
+    }
+
+    /**
      * Latest assistant answer text of one session, trimmed for a notification body.
      * Returns null when there is nothing usable (calls fail silently).
      */
@@ -95,7 +104,7 @@ object OpenCodeApi {
         sessionId: String,
         maxChars: Int = 160,
     ): String? {
-        val body = fetchJson(baseUrl, password, "/api/session/$sessionId/message") ?: return null
+        val body = fetchJson(baseUrl, password, messagesPath(sessionId)) ?: return null
         val text = SessionListParser.parseLastAssistantText(body) ?: return null
         val flat = text.replace(Regex("\\s+"), " ").trim()
         if (flat.isEmpty()) return null
@@ -112,7 +121,7 @@ object OpenCodeApi {
         password: String,
         sessionId: String,
     ): Pair<String, String>? {
-        val body = fetchJson(baseUrl, password, "/api/session/$sessionId/message") ?: return null
+        val body = fetchJson(baseUrl, password, messagesPath(sessionId)) ?: return null
         val msg = SessionListParser.parseLastAssistantMessage(body) ?: return null
         return msg.first to OpenCodeApi.normalize(msg.second)
     }
@@ -123,7 +132,7 @@ object OpenCodeApi {
      * so the notification can expand to the complete reply.
      */
     fun fetchFinalAnswer(baseUrl: String, password: String, sessionId: String): String? {
-        val body = fetchJson(baseUrl, password, "/api/session/$sessionId/message") ?: return null
+        val body = fetchJson(baseUrl, password, messagesPath(sessionId)) ?: return null
         val text = SessionListParser.parseLastAssistantText(body) ?: return null
         val flat = normalize(text)
         return flat.ifEmpty { null }

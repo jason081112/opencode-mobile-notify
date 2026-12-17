@@ -262,7 +262,10 @@ class ListenService : Service() {
 
             "session.idle" -> markMaybeIdle(sessionId, p)
 
-            "session.updated", "session.changed" -> {
+            // session.updated is a v1-era event kept as a title-cache invalidation
+            // hook; there is no equivalent in v2, so a rename is picked up on the
+            // next notify instead.
+            "session.updated" -> {
                 // The title can be renamed mid-session; drop the cache entry.
                 titleCache.remove(sessionId)
             }

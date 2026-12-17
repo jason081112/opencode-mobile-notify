@@ -75,10 +75,10 @@ CI 把它们还原成 `signing.properties` 交给 Gradle；没有这些变量时
 ## 获取安装包
 
 - 每次 push 到 `main`：在 Actions → Android CI → Artifacts 下载 `app-debug` / `app-release`。
-- 打 tag（如 `v0.4.0`）：自动创建 GitHub Release 并附上 APK。
+- 打 tag（如 `v0.4.1`）：自动创建 GitHub Release 并附上 APK。
 
 国内网络可加镜像前缀下载 Release，例如：
-`https://gh-proxy.com/https://github.com/jason081112/opencode-mobile-notify/releases/download/v0.4.0/app-release.apk`
+`https://gh-proxy.com/https://github.com/jason081112/opencode-mobile-notify/releases/download/v0.4.1/app-release.apk`
 
 ## 限制
 
@@ -90,6 +90,7 @@ CI 把它们还原成 `signing.properties` 交给 Gradle；没有这些变量时
 
 ## 更新记录
 
+- **v0.4.1**：请求 `/api/session/{id}/message` 显式带 `?order=desc` 确保最新消息在前；移除 v2 不存在的 `session.changed` 事件（保留 `session.updated` 兼容旧版）；`.gitignore` 补充忽略 `__pycache__`/keystore 等。
 - **v0.4.0**：通知读取最新 assistant 消息（倒序数组从头部扫描，修正通知错位）；按 execution 事件判断会话结束（兼容旧 step.ended/idle）；按消息 ID 去重（替代 3 秒节流）；对话标题缓存失效后重新获取；PARTIAL_WAKE_LOCK 保活 + SSE 读超时主动重连 + 定时兜底轮询 `/api/session/active`；启动时检查通知权限/渠道并提示；前台通知显示连接状态。
 - **v0.3.0**：通知标题改为对话标题；正文改为最终回答全文；新增 Shell 完成通知；新增气泡提醒与电池白名单入口；修复网页端 `host-apis` opener 报错；Release APK 改为固定密钥签名。
 - **v0.2.1**：修复网页路由，改用 `/server/<serverKey>/session/<id>` 深链。
