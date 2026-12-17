@@ -12,6 +12,7 @@
     <string name="start_listening">开始监听</string>
     <string name="stop_listening">停止监听</string>
     <string name="open_web">打开网页端</string>
+    <string name="export_debug">导出调试信息</string>
     <string name="channel_listen">监听状态</string>
     <string name="channel_answers">回答完成通知</string>
     <string name="notif_listening">正在监听 OpenCode 回答</string>

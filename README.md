@@ -90,6 +90,7 @@ CI 把它们还原成 `signing.properties` 交给 Gradle；没有这些变量时
 
 ## 更新记录
 
+- **v0.4.4**：WebActivity 恢复 WebChromeClient（支持 JS 对话框、相机扫码权限申请与 console 日志）；Basic auth 仅在访问配置主机时发送；loopback 配对链接留在 WebView 内打开；启动时写入 OpenCode 前端 server store（localStorage `opencode.global.dat:server`），跳过 "Connect to a server" 页面直达聊天；主界面新增「导出调试信息」按钮（复制版本/配置/设备/WebView/崩溃与 console 日志到剪贴板，自动脱敏密码）。
 - **v0.4.3**：修复点击通知打开会话时报 `host-apis` 错误：会话深链 `serverKey` 改为 OpenCode 2.4.4 前端使用的 base64url(URL)（之前 FNV-1a base36 会导致 `Invalid server route`）。
 - **v0.4.2**：WebView 外链改为交由系统浏览器打开，同源链接正常由 WebView 处理；错误回退仅在必要时触发，避免整页重载/路由重置引起的 `host-apis` 报错。
 - **v0.4.1**：请求 `/api/session/{id}/message` 显式带 `?order=desc` 确保最新消息在前；移除 v2 不存在的 `session.changed` 事件（保留 `session.updated` 兼容旧版）；`.gitignore` 补充忽略 `__pycache__`/keystore 等。

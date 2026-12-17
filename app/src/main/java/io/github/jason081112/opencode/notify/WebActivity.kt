@@ -5,10 +5,17 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.CookieManager
+import android.webkit.ConsoleMessage
 import android.webkit.HttpAuthHandler
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import org.json.JSONArray
+import org.json.JSONObject
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import io.github.jason081112.opencode.notify.databinding.ActivityWebBinding
 
@@ -21,12 +28,17 @@ class WebActivity : AppCompatActivity() {
     private lateinit var binding: ActivityWebBinding
     private lateinit var prefs: Prefs
 
+    /** Guards the onPageFinished seed fallback against a reload loop. */
+    private var seedRetried = false
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityWebBinding.inflate(layoutInflater)
         setContentView(binding.root)
         prefs = Prefs(this)
+        prefsUrl = prefs.baseUrl
+        prefsPassword = prefs.password
 
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: prefs.sessionId
 
@@ -49,13 +61,106 @@ class WebActivity : AppCompatActivity() {
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(binding.webView, true)
 
+        // Restore the WebChromeClient: without it, onJsAlert/onJsConfirm/onJsPrompt are
+        // swallowed and onPermissionRequest is denied, so the "Use password" / connect
+        // flow can fail silently ("clicked, nothing happens").
+        binding.webView.webChromeClient = object : WebChromeClient() {
+            override fun onJsAlert(
+                view: WebView,
+                url: String?,
+                message: String?,
+                result: JsResult,
+            ): Boolean {
+                showWebDialog(message) { result.confirm() }
+                return true
+            }
+
+            override fun onJsConfirm(
+                view: WebView,
+                url: String?,
+                message: String?,
+                result: JsResult,
+            ): Boolean {
+                AlertDialog.Builder(this@WebActivity)
+                    .setMessage(message.orEmpty())
+                    .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> result.cancel() }
+                    .setOnCancelListener { result.cancel() }
+                    .show()
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult,
+            ): Boolean {
+                result.cancel()
+                return true
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread {
+                    // Grant only camera (QR pairing scan); deny everything else (mic, location...).
+                    val wanted = request.resources.filter { it == PermissionRequest.RESOURCE_VIDEO_CAPTURE }
+                    if (wanted.isEmpty()) {
+                        request.deny()
+                    } else {
+                        request.grant(wanted.toTypedArray())
+                    }
+                }
+            }
+
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                ConsoleLog.append(
+                    "${consoleMessage.messageLevel()} ${consoleMessage.sourceId()}:${consoleMessage.lineNumber()} ${consoleMessage.message()}",
+                )
+                return super.onConsoleMessage(consoleMessage)
+            }
+
+            private fun showWebDialog(message: String?, onConfirm: () -> Unit) {
+                AlertDialog.Builder(this@WebActivity)
+                    .setMessage(message.orEmpty())
+                    .setPositiveButton(android.R.string.ok) { _, _ -> onConfirm() }
+                    .show()
+            }
+        }
+
         binding.webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                // Seed the web UI's server store before its bundle reads localStorage, so
+                // the user lands in the chat instead of "Connect to a server". Only on the
+                // configured origin, never on foreign sites.
+                if (isSameOrigin(Uri.parse(url))) {
+                    val js = ServerStore.seedJs()
+                    if (js.isNotEmpty()) view.evaluateJavascript(js, null)
+                }
                 // The OpenCode web UI calls URL.canParse() (Chrome 126+). Old WebView
                 // kernels on Android lack it and the whole page crashes on load, so
                 // shim it before any bundle script runs.
                 view.evaluateJavascript(POLYFILL_JS, null)
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                super.onPageFinished(view, url)
+                // evaluateJavascript in onPageStarted races the page's own scripts; if
+                // the seed lost the race, set the store now and reload once. The
+                // [seedRetried] flag makes it strictly one retry, never a reload loop.
+                if (seedRetried || !isSameOrigin(Uri.parse(url))) return
+                seedRetried = true
+                view.evaluateJavascript(
+                    "!!localStorage.getItem(${ServerStore.jsString(ServerStore.KEY)})",
+                ) { present ->
+                    if (present == "true") return@evaluateJavascript
+                    val js = ServerStore.seedJs(force = true)
+                    if (js.isNotEmpty()) {
+                        view.evaluateJavascript(js, null)
+                        view.reload()
+                    }
+                }
             }
 
             override fun onReceivedHttpAuthRequest(
@@ -64,7 +169,14 @@ class WebActivity : AppCompatActivity() {
                 host: String,
                 realm: String,
             ) {
-                handler.proceed("opencode", prefs.password)
+                // Only hand our credentials to the configured server; any other host's 401
+                // must be cancelled instead of leaking the password.
+                val base = Uri.parse(prefs.baseUrl)
+                if (base.host != null && host.equals(base.host, ignoreCase = true)) {
+                    handler.proceed("opencode", prefs.password)
+                } else {
+                    handler.cancel()
+                }
             }
 
             override fun shouldOverrideUrlLoading(
@@ -75,7 +187,7 @@ class WebActivity : AppCompatActivity() {
                 // Loading another origin in this WebView resets the SPA (no opener ->
                 // host-apis "Cannot read properties of undefined (reading 'type')").
                 val target = request.url
-                if (request.isForMainFrame && !isSameOrigin(target)) {
+                if (request.isForMainFrame && !isSameOrigin(target) && !isLocalLoopback(target)) {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, target)) }
                         .onFailure { view.loadUrl(target.toString()) }
                     return true
@@ -95,6 +207,15 @@ class WebActivity : AppCompatActivity() {
 
             private fun defaultPort(scheme: String?) =
                 if (scheme == "https") 443 else 80
+
+            /**
+             * Loopback hosts: keep navigation in this WebView even when the port differs
+             * from the configured server, so pairing links like
+             * `http://127.0.0.1:4096/auth/connect/...` do not bounce out to the browser.
+             */
+            private fun isLocalLoopback(target: Uri): Boolean =
+                target.scheme in listOf("http", "https") &&
+                    target.host in listOf("127.0.0.1", "localhost", "10.0.2.2")
 
             override fun onReceivedError(
                 view: WebView,
@@ -140,6 +261,9 @@ class WebActivity : AppCompatActivity() {
     }
 
     private fun loadTarget(sessionId: String?) {
+        // A new navigation may target a fresh session origin state; the one-shot
+        // onPageFinished seed retry must start over, or the fallback never fires again.
+        seedRetried = false
         val url = OpenCodeApi.sessionUrl(prefs.baseUrl, sessionId)
         binding.webView.loadUrl(url)
     }
@@ -151,6 +275,77 @@ class WebActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_SESSION_ID = "session_id"
+
+        /**
+         * Builds and injects the OpenCode web UI's localStorage server store so the
+         * WebView opens straight into the chat instead of "Connect to a server".
+         *
+         * Store schema (OpenCode 2.4.x): key `opencode.global.dat:server`,
+         * `{ list: [{ type:'http', http:{ url, password? }, ... }], hidden:{}, ... }`.
+         * The store URL must be normalised exactly like [Prefs.normalizeUrl], which is
+         * the same normalisation [OpenCodeApi.sessionUrl] applies before deriving
+         * [ServerKey] — otherwise the SPA's route key would not match the store entry.
+         */
+        object ServerStore {
+            const val KEY = "opencode.global.dat:server"
+
+            /** JSON-escapes a string via org.json so passwords with quotes survive. */
+            fun jsString(value: String): String =
+                JSONObject.quote(value)
+
+            /** The seeded store URL; omit the password field when blank. */
+            fun seedJson(baseUrl: String, password: String): String {
+                val url = Prefs.normalizeUrl(baseUrl)
+                val http = JSONObject().put("url", url)
+                if (password.isNotEmpty()) http.put("password", password)
+                val entry = JSONObject()
+                    .put("type", "http")
+                    .put("http", http)
+                return JSONObject()
+                    .put("list", JSONArray().put(entry))
+                    .put("hidden", JSONObject())
+                    .put("lastProjectID", JSONObject())
+                    .put("usedProjectIDs", JSONObject())
+                    .put("hostnames", JSONObject())
+                    .put("projects", JSONObject())
+                    .toString()
+            }
+
+            /**
+             * JS that writes the store. Idempotent by default (skips when the key is
+             * already set, so the user's own server edits are never clobbered on
+             * re-navigation); [force] overwrites unconditionally (seed fallback).
+             */
+            fun seedJs(force: Boolean = false): String {
+                val url = Prefs.normalizeUrl(prefsUrl)
+                // An empty/blank configured URL must not seed an empty store into the
+                // web UI; skip entirely.
+                if (url.isEmpty()) return ""
+                val json = jsString(seedJson(url, prefsPassword))
+                val key = jsString(KEY)
+                val guard = if (force) "" else "if (!localStorage.getItem($key)) "
+                return "(function(){ $guard localStorage.setItem($key, $json); })();"
+            }
+        }
+
+        /** Prefs values captured on the UI thread for ServerStore; set in onCreate. */
+        private var prefsUrl: String = ""
+        private var prefsPassword: String = ""
+
+        /** In-memory ring buffer of recent WebView console messages for debug export. */
+        object ConsoleLog {
+            private const val MAX_LINES = 300
+            private val lines = ArrayDeque<String>(MAX_LINES)
+
+            fun append(line: String) {
+                synchronized(lines) {
+                    if (lines.size >= MAX_LINES) lines.removeFirst()
+                    lines.addLast(line.take(500))
+                }
+            }
+
+            fun dump(): String = synchronized(lines) { lines.joinToString("\n") }
+        }
 
         /**
          * URL.canParse polyfill: falls back to constructing a URL and catching, matching

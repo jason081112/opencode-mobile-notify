@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.webkit.WebView
 import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -42,14 +43,79 @@ class MainActivity : AppCompatActivity() {
         binding.btnAllowInterruptions.setOnClickListener { openNotificationSettings() }
         binding.btnBattery.setOnClickListener { requestIgnoreBatteryOptimizations() }
         binding.btnChannelSettings.setOnClickListener { openChannelSettings() }
+        binding.btnDebugExport.setOnClickListener { exportDebugInfo() }
 
         maybeRequestNotifications()
         requestBatteryExemptionOnce()
         showLastCrash()
     }
 
-    /** Surfaces the last caught crash line from the listen service, if any. */
-    private fun showLastCrash() {
+    /**
+     * Collects diagnostic info (app version, config without secrets, device, WebView
+     * version, crash log tail, WebView console log) and copies it to the clipboard.
+     */
+    private fun exportDebugInfo() {
+        val b = StringBuilder()
+        // App version from PackageManager (works without buildConfig).
+        runCatching {
+            val pi = packageManager.getPackageInfo(packageName, 0)
+            val vc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pi.longVersionCode
+            } else {
+                @Suppress("DEPRECATION") pi.versionCode.toLong()
+            }
+            b.appendLine("app: ${pi.versionName ?: "?"} (${vc})")
+        }
+        // Prefs — never include the password; scrub userinfo from URLs.
+        b.appendLine("baseUrl: ${scrubUserInfo(prefs.baseUrl)}")
+        b.appendLine("sessionId: ${prefs.sessionId}")
+        b.appendLine("bubble: ${prefs.bubble}")
+        b.appendLine("batteryAsked: ${prefs.batteryAsked}")
+        b.appendLine("configured: ${prefs.isConfigured()}")
+        // Device.
+        b.appendLine("device: ${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+        // WebView version (API 26+; getCurrentWebViewPackage is API 26).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                WebView.getCurrentWebViewPackage()?.let {
+                    b.appendLine("webview: ${it.name} ${it.versionName}")
+                }
+            }
+        }
+        // Crash log tail (scrubbed).
+        runCatching {
+            val f = java.io.File(filesDir, "crash.log")
+            if (f.exists()) {
+                val tail = f.readText().takeLast(2000)
+                b.appendLine("crash.log tail:").appendLine(scrubSecrets(tail))
+            }
+        }
+        // WebView console ring buffer from WebActivity sessions.
+        val console = WebActivity.ConsoleLog.dump()
+        if (console.isNotBlank()) {
+            b.appendLine("webview console:").appendLine(scrubSecrets(console))
+        }
+        val text = b.toString().trimEnd()
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        if (cm != null) {
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("opencode-debug", text))
+            toast("调试信息已复制到剪贴板")
+        } else {
+            toast("无法访问剪贴板")
+        }
+    }
+
+    /** Removes `user:pass@` userinfo from URLs in a string. */
+    private fun scrubUserInfo(s: String): String =
+        s.replace(Regex("(https?://)([^/@\\s:]+):([^/@\\s]+)@"), "$1$2:***@")
+
+    /** Scrubs the configured password from free-form text. */
+    private fun scrubSecrets(s: String): String {
+        val pw = prefs.password
+        return if (pw.isNotBlank()) s.replace(pw, "***") else s
+    }
+
+    /** Surfaces the last caught crash line from the listen service, if any. */    private fun showLastCrash() {
         val f = java.io.File(filesDir, "crash.log")
         if (!f.exists()) return
         val last = f.readLines().lastOrNull()?.take(400) ?: return
