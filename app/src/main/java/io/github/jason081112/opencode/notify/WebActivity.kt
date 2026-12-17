@@ -71,15 +71,30 @@ class WebActivity : AppCompatActivity() {
                 view: WebView,
                 request: android.webkit.WebResourceRequest,
             ): Boolean {
-                // Keep any external link inside the current WebView rather than spawning a
-                // new window (which would have no opener and hit the same host-apis bug).
+                // Send external links to the system browser instead of loading them here.
+                // Loading another origin in this WebView resets the SPA (no opener ->
+                // host-apis "Cannot read properties of undefined (reading 'type')").
                 val target = request.url
-                if (request.isForMainFrame && target.host != Uri.parse(prefs.baseUrl).host) {
-                    view.loadUrl(target.toString())
+                if (request.isForMainFrame && !isSameOrigin(target)) {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, target)) }
+                        .onFailure { view.loadUrl(target.toString()) }
                     return true
                 }
                 return false
             }
+
+            /** True when [target] points at the same host:port as [prefs.baseUrl]. */
+            private fun isSameOrigin(target: Uri): Boolean {
+                val base = Uri.parse(prefs.baseUrl)
+                if (target.scheme !in listOf("http", "https")) return false
+                if (target.host != base.host) return false
+                val targetPort = if (target.port != -1) target.port else defaultPort(target.scheme)
+                val basePort = if (base.port != -1) base.port else defaultPort(base.scheme)
+                return targetPort == basePort
+            }
+
+            private fun defaultPort(scheme: String?) =
+                if (scheme == "https") 443 else 80
 
             override fun onReceivedError(
                 view: WebView,
@@ -90,11 +105,18 @@ class WebActivity : AppCompatActivity() {
                 if (!request.isForMainFrame) return
                 // A missing server-key route (or an unreachable host) must not leave the user
                 // staring at an error page; fall back to the UI root, which is always routable.
-                val fallback = "about:blank"
-                if (view.url != fallback) {
-                    view.stopLoading()
-                    view.loadUrl("${prefs.baseUrl}/")
+                val root = rootUrl()
+                if (view.url != root && view.url != "about:blank") {
+                    view.loadUrl(root)
                 }
+            }
+
+            /** Root URL of [prefs.baseUrl] with an explicit port, normalised for comparisons. */
+            private fun rootUrl(): String {
+                val base = Uri.parse(prefs.baseUrl)
+                val host = base.host ?: return "${prefs.baseUrl}/"
+                val port = if (base.port != -1) base.port else defaultPort(base.scheme)
+                return "${base.scheme}://$host:$port/"
             }
         }
 
