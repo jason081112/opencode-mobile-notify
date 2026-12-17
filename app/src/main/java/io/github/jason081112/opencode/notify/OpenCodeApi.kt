@@ -25,7 +25,7 @@ object OpenCodeApi {
         val base = Prefs.normalizeUrl(baseUrl)
         if (sessionId.isNullOrBlank()) return "$base/"
         // The v2 web UI routes conversations as /server/<serverKey>/session/<id>, where
-        // serverKey is the base36 FNV-1a hash of the server URL (see its encode module).
+        // serverKey is base64url of the server URL (see its encode module).
         return "$base/server/${ServerKey.of(base)}/session/${Uri.encode(sessionId)}"
     }
 
