@@ -348,13 +348,95 @@ class WebActivity : AppCompatActivity() {
         private var prefsPassword: String = ""
 
         /**
-         * URL.canParse polyfill: falls back to constructing a URL and catching, matching
-         * the spec closely enough for the web UI's server-key normalisation checks.
+         * Polyfills for old WebView kernels (e.g. Chrome 114 on com.huawei.webview).
+         * Each shim is guarded so modern kernels are untouched. NOTE: this is a Kotlin
+         * raw string — no `$` may appear in the JS below (no template literals).
          */
         val POLYFILL_JS = """
             if (typeof URL.canParse !== 'function') {
                 URL.canParse = function (v, base) {
                     try { return !!new URL(v, base); } catch (e) { return false; }
+                };
+            }
+            if (typeof AbortSignal.any !== 'function') {
+                AbortSignal.any = function (signals) {
+                    var controller = new AbortController();
+                    var list = Array.from(signals);
+                    for (var i = 0; i < list.length; i++) {
+                        var sig = list[i];
+                        if (sig && sig.aborted) {
+                            controller.abort(
+                                sig.reason !== undefined
+                                    ? sig.reason
+                                    : new DOMException('Aborted', 'AbortError')
+                            );
+                            return controller.signal;
+                        }
+                    }
+                    var handlers = [];
+                    for (var j = 0; j < list.length; j++) {
+                        (function (s) {
+                            var onAbort = function () {
+                                for (var k = 0; k < handlers.length; k++) {
+                                    handlers[k].signal.removeEventListener(
+                                        'abort', handlers[k].fn
+                                    );
+                                }
+                                controller.abort(
+                                    s.reason !== undefined
+                                        ? s.reason
+                                        : new DOMException('Aborted', 'AbortError')
+                                );
+                            };
+                            if (s && typeof s.addEventListener === 'function') {
+                                s.addEventListener('abort', onAbort, { once: true });
+                                handlers.push({ signal: s, fn: onAbort });
+                            }
+                        })(list[j]);
+                    }
+                    return controller.signal;
+                };
+            }
+            if (typeof Map.groupBy !== 'function') {
+                Map.groupBy = function (items, fn) {
+                    var result = new Map();
+                    var index = 0;
+                    for (var item of items) {
+                        var key = fn(item, index++);
+                        var bucket = result.get(key);
+                        if (bucket === undefined) {
+                            bucket = [];
+                            result.set(key, bucket);
+                        }
+                        bucket.push(item);
+                    }
+                    return result;
+                };
+            }
+            if (typeof Object.groupBy !== 'function') {
+                Object.groupBy = function (items, fn) {
+                    var result = Object.create(null);
+                    var index = 0;
+                    for (var item of items) {
+                        var key = fn(item, index++);
+                        var bucket = result[key];
+                        if (bucket === undefined) {
+                            bucket = [];
+                            result[key] = bucket;
+                        }
+                        bucket.push(item);
+                    }
+                    return result;
+                };
+            }
+            if (typeof Promise.withResolvers !== 'function') {
+                Promise.withResolvers = function () {
+                    var resolve, reject;
+                    var promise = new Promise(function (res, rej) {
+                        resolve = res;
+                        reject = rej;
+                    });
+                    return { promise: promise, resolve: resolve, reject: reject };
                 };
             }
         """.trimIndent()
